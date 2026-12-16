@@ -72,6 +72,7 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "decider-compatible",
         "whisper-local",
         "chatgpt",
         "codex",
@@ -634,6 +635,7 @@ def cmd_doctor(args) -> int:
         "deepseek",
         "vercel",
         "openai-compatible",
+        "decider-compatible",
         "typesafe",
         "deepgram",
     ):
