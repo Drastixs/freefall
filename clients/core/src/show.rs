@@ -336,10 +336,16 @@ mod tests {
         let g = parse("box 200 100 400 200").unwrap().geometry(&M, None).unwrap();
         assert_eq!(g["rect"], json!([200.0, 100.0, 200.0, 100.0]));
         let g = parse("circle 1000 500 100").unwrap().geometry(&M, None).unwrap();
-        assert_eq!((g["x"].as_f64(), g["y"].as_f64(), g["r"].as_f64()), (Some(600.0), Some(300.0), Some(50.0)));
+        assert_eq!(
+            (g["x"].as_f64(), g["y"].as_f64(), g["r"].as_f64()),
+            (Some(600.0), Some(300.0), Some(50.0))
+        );
         let g = parse("pen 0 0 100 0 0 100").unwrap().geometry(&M, None).unwrap();
         assert_eq!(g["pts"], json!([[100.0, 50.0], [150.0, 50.0], [150.0, 100.0]]));
-        let g = parse("point #3 \"Here\"").unwrap().geometry(&M, Some([0.0, 0.0, 200.0, 100.0])).unwrap();
+        let g = parse("point #3 \"Here\"")
+            .unwrap()
+            .geometry(&M, Some([0.0, 0.0, 200.0, 100.0]))
+            .unwrap();
         assert_eq!((g["x"].as_f64(), g["y"].as_f64()), (Some(150.0), Some(75.0)));
         assert!(parse("box 1900 900 400 400").unwrap().geometry(&M, None).is_err());
     }
