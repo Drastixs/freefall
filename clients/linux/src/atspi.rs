@@ -10,6 +10,12 @@
 //! - Password text is never read: no Text call is made on it, and nothing
 //!   under it is walked or listed.
 //! - Hidden subtrees (no SHOWING state) are skipped, and the walk is capped.
+//! - Positions: on Wayland, screen coordinates from AT-SPI are not reliable
+//!   (GTK 4 on Hyprland answers 0,0 for everything). Extents are read
+//!   relative to the window, and each top-level accessible (a frame or
+//!   dialog) is matched to one of the target's windows from Hyprland
+//!   ([`Place`], [`locate`]) by title and size. A window that matches none,
+//!   or more than one, is not walked: its elements are not listed.
 
 use std::collections::HashMap;
 
@@ -21,20 +27,21 @@ pub fn role(name: &str) -> (&'static str, bool) {
     match name {
         "password text" => ("field", true),
         "push button" | "toggle button" | "button" => ("button", false),
-        "text" | "entry" | "editbar" => ("field", false),
+        // GTK 4 answers GetRoleName with its own role names ("text-box").
+        "text" | "entry" | "editbar" | "text box" | "text-box" | "search-box" => ("field", false),
         "terminal" => ("terminal", false), // not a text field for the focus floor: Return runs a command
         "link" => ("link", false),
         "page tab" => ("tab", false),
         "menu item" | "check menu item" | "radio menu item" => ("menuitem", false),
         "table cell" => ("cell", false),
-        "list item" | "table row" | "tree item" => ("row", false),
-        "check box" => ("checkbox", false),
-        "radio button" => ("radio", false),
-        "combo box" => ("combobox", false),
-        "slider" | "spin button" => ("slider", false),
+        "list item" | "table row" | "tree item" | "list-item" | "row" => ("row", false),
+        "check box" | "check-box" | "switch" => ("checkbox", false),
+        "radio button" | "radio" => ("radio", false),
+        "combo box" | "combo-box" => ("combobox", false),
+        "slider" | "spin button" | "spin-button" => ("slider", false),
         "label" | "static" | "paragraph" | "heading" | "caption" => ("text", false),
-        "image" | "icon" => ("image", false),
-        "frame" | "window" | "dialog" => ("window", false),
+        "image" | "icon" | "img" => ("image", false),
+        "frame" | "window" | "dialog" | "alert-dialog" => ("window", false),
         _ => ("group", false),
     }
 }
@@ -42,6 +49,44 @@ pub fn role(name: &str) -> (&'static str, bool) {
 /// ATSPI_ROLE_PASSWORD_TEXT in AtspiRole (the numeric role, checked as well
 /// as the name so a translated role name can not hide a password field).
 pub const ROLE_PASSWORD_TEXT: u32 = 40;
+
+/// The AT-SPI role name of a numeric AtspiRole, for the roles the client
+/// lists. Toolkits answer GetRoleName differently (GTK 4 gives its own
+/// names, some translate it); the number is the same everywhere.
+pub fn role_name_of(role: u32) -> Option<&'static str> {
+    Some(match role {
+        7 => "check box",
+        8 => "check menu item",
+        11 => "combo box",
+        16 => "dialog",
+        23 => "frame",
+        26 => "icon",
+        27 => "image",
+        29 => "label",
+        32 => "list item",
+        35 => "menu item",
+        37 => "page tab",
+        40 => "password text",
+        43 => "push button",
+        44 => "radio button",
+        45 => "radio menu item",
+        51 => "slider",
+        52 => "spin button",
+        56 => "table cell",
+        60 => "terminal",
+        61 => "text",
+        62 => "toggle button",
+        69 => "window",
+        73 => "paragraph",
+        79 => "entry",
+        81 => "caption",
+        83 => "heading",
+        88 => "link",
+        90 => "table row",
+        91 => "tree item",
+        _ => return None,
+    })
+}
 
 /// AtspiStateType bits used here.
 pub mod state {
@@ -118,7 +163,7 @@ pub struct NodeInfo {
     pub description: String,
     pub states: Vec<u32>,
     pub interfaces: Vec<String>,
-    /// Component.GetExtents in screen coordinates, when it has Component.
+    /// Component.GetExtents relative to its top-level window, when it has Component.
     pub extents: Option<[i32; 4]>,
 }
 
@@ -172,13 +217,44 @@ pub struct Listed {
     pub obj: ObjRef,
 }
 
-/// Screen extents to pixels of a frame that shows `region` at `frame` size.
-pub fn to_frame(e: [i32; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
+/// One shown window of the target, as the compositor lists it (layout
+/// coordinates).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub title: String,
+    pub rect: [f64; 4],
+}
+
+/// Where a top-level accessible named `name`, `size` big (its extents
+/// relative to its window), is on screen: the one window with that title
+/// and size, or the only window when its title or size agrees. Anything
+/// else (none, several, a mismatch) is None: unsure means not listed.
+pub fn locate(places: &[Place], name: &str, size: Option<[i32; 2]>) -> Option<[f64; 2]> {
+    let fits = |p: &Place| {
+        size.is_some_and(|s| (p.rect[2] - s[0] as f64).abs() <= 2.0 && (p.rect[3] - s[1] as f64).abs() <= 2.0)
+    };
+    let one = |v: Vec<&Place>| match v.as_slice() {
+        [p] => Some([p.rect[0], p.rect[1]]),
+        _ => None,
+    };
+    let both: Vec<&Place> = places.iter().filter(|p| p.title == name && fits(p)).collect();
+    if !both.is_empty() {
+        return one(both);
+    }
+    match places {
+        [only] if only.title == name || fits(only) => Some([only.rect[0], only.rect[1]]),
+        _ => None,
+    }
+}
+
+/// Window-relative extents of a window at `origin` (layout coordinates) to
+/// pixels of a frame that shows `region` at `frame` size.
+pub fn to_frame(e: [i32; 4], origin: [f64; 2], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
     let sx = frame[0] as f64 / region[2];
     let sy = frame[1] as f64 / region[3];
     [
-        ((e[0] as f64 - region[0]) * sx).round() as i64,
-        ((e[1] as f64 - region[1]) * sy).round() as i64,
+        ((origin[0] + e[0] as f64 - region[0]) * sx).round() as i64,
+        ((origin[1] + e[1] as f64 - region[1]) * sy).round() as i64,
         (e[2] as f64 * sx).round() as i64,
         (e[3] as f64 * sy).round() as i64,
     ]
@@ -210,6 +286,7 @@ struct Walk<'a> {
     frame: [u32; 2],
     nodes: usize,
     listed: Vec<Listed>,
+    places: &'a [Place],
 }
 
 impl Walk<'_> {
@@ -226,7 +303,7 @@ impl Walk<'_> {
         ok
     }
 
-    fn node(&mut self, obj: &ObjRef, depth: usize) -> Option<Accessible> {
+    fn node(&mut self, obj: &ObjRef, depth: usize, origin: Option<[f64; 2]>) -> Option<Accessible> {
         if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
             return None;
         }
@@ -237,15 +314,21 @@ impl Walk<'_> {
         if depth > 0 && !has_state(&info.states, state::SHOWING) {
             return None;
         }
+        // A top-level accessible is a window: find it on screen, or skip it.
+        let origin = match depth {
+            0 => None,
+            1 => Some(locate(self.places, &info.name, info.extents.map(|e| [e[2], e[3]]))?),
+            _ => Some(origin?),
+        };
         let secure = info.secure();
-        let rect = info
-            .extents
-            .map(|e| to_frame(e, self.region, self.frame))
-            .unwrap_or([0, 0, 0, 0]);
+        let rect = match (info.extents, origin) {
+            (Some(e), Some(o)) => to_frame(e, o, self.region, self.frame),
+            _ => [0, 0, 0, 0],
+        };
         let role_name = if secure {
             "password text".to_string()
         } else {
-            info.role_name.clone()
+            role_name_of(info.role).map_or_else(|| info.role_name.clone(), str::to_string)
         };
         let (norm, _) = role(&role_name);
         // Password text: no Text call, no children, never listed.
@@ -278,7 +361,7 @@ impl Walk<'_> {
             if child.bus != obj.bus && !self.owned_by_target(&child.bus) {
                 continue;
             }
-            if let Some(c) = self.node(&child, depth + 1) {
+            if let Some(c) = self.node(&child, depth + 1, origin) {
                 a.children.push(c);
             }
         }
@@ -287,11 +370,13 @@ impl Walk<'_> {
 }
 
 /// Walk the target's applications into nodes (rects in frame pixels), and
-/// the objects behind every listable node.
+/// the objects behind every listable node. `places` are the target's shown
+/// windows.
 pub fn read_tree(
     src: &mut dyn Source,
     target: TargetBinding,
     probe: &dyn ProcessProbe,
+    places: &[Place],
     region: [f64; 4],
     frame: [u32; 2],
 ) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
@@ -306,10 +391,11 @@ pub fn read_tree(
         frame,
         nodes: 0,
         listed: Vec::new(),
+        places,
     };
     let mut roots = Vec::new();
     for app in &apps {
-        if let Some(a) = w.node(app, 0) {
+        if let Some(a) = w.node(app, 0, None) {
             roots.push(to_ax(&a, target));
         }
     }
@@ -431,6 +517,7 @@ pub mod tests {
             self.nodes.insert(o, (info, kids, text.map(str::to_string)));
         }
 
+        /// Extents are window-relative; the window is at (100, 100), see [`places`].
         /// Target app `:1.5` (pid 10): window > [Name entry, password, Go button, hidden panel > secret button,
         /// a plug embedded from the other app, a plug on the target's second connection `:1.7`].
         /// Other app `:1.9` (pid 20): one button.
@@ -454,7 +541,7 @@ pub mod tests {
                 "frame",
                 23,
                 "Freefall Fixture",
-                [100, 100, 400, 300],
+                [0, 0, 400, 300],
                 vec![
                     obj(":1.5", "/name"),
                     obj(":1.5", "/pw"),
@@ -470,7 +557,7 @@ pub mod tests {
                 "push button",
                 43,
                 "Plug",
-                [110, 210, 80, 30],
+                [10, 110, 80, 30],
                 vec![],
                 None,
             );
@@ -479,7 +566,7 @@ pub mod tests {
                 "text",
                 61,
                 "Name",
-                [110, 110, 200, 24],
+                [10, 10, 200, 24],
                 vec![],
                 Some("Ada"),
             );
@@ -488,7 +575,7 @@ pub mod tests {
                 "password text",
                 ROLE_PASSWORD_TEXT,
                 "Password",
-                [110, 140, 200, 24],
+                [10, 40, 200, 24],
                 vec![obj(":1.5", "/pw/inner")],
                 Some("hunter2"),
             );
@@ -497,7 +584,7 @@ pub mod tests {
                 "label",
                 29,
                 "inner",
-                [110, 140, 10, 10],
+                [10, 40, 10, 10],
                 vec![],
                 None,
             );
@@ -506,7 +593,7 @@ pub mod tests {
                 "push button",
                 43,
                 "Go",
-                [110, 170, 80, 30],
+                [10, 70, 80, 30],
                 vec![],
                 None,
             );
@@ -549,6 +636,14 @@ pub mod tests {
             );
             b
         }
+    }
+
+    /// The fixture window as Hyprland lists it.
+    pub fn places() -> Vec<Place> {
+        vec![Place {
+            title: "Freefall Fixture".into(),
+            rect: [100.0, 100.0, 400.0, 300.0],
+        }]
     }
 
     impl Source for FakeBus {
@@ -604,7 +699,15 @@ pub mod tests {
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
         // Frame shows global [100,100,400,300] at 800x600 (scale 2).
-        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, listed) = read_tree(
+            &mut bus,
+            target,
+            &probe,
+            &places(),
+            [100.0, 100.0, 400.0, 300.0],
+            [800, 600],
+        )
+        .unwrap();
         assert!(
             bus.info_reads.iter().all(|o| o.bus != ":1.9"),
             "the other app's objects are never read, even embedded"
@@ -656,8 +759,90 @@ pub mod tests {
             pid: 10,
             start_time: 99,
         };
-        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
+        let (roots, listed) = read_tree(&mut bus, reused, &probe, &places(), [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
+    }
+
+    #[test]
+    fn windows_are_found_by_title_and_size_or_not_at_all() {
+        let p = |title: &str, rect: [f64; 4]| Place {
+            title: title.into(),
+            rect,
+        };
+        let a = p("Doc A", [10.0, 20.0, 400.0, 300.0]);
+        let b = p("Doc B", [500.0, 20.0, 400.0, 300.0]);
+        assert_eq!(
+            locate(&[a.clone(), b.clone()], "Doc B", Some([400, 300])),
+            Some([500.0, 20.0])
+        );
+        assert_eq!(
+            locate(&[a.clone(), b.clone()], "Doc C", Some([400, 300])),
+            None,
+            "same size, no title"
+        );
+        let twin = p("Doc A", [0.0, 500.0, 400.0, 300.0]);
+        assert_eq!(
+            locate(&[a.clone(), twin], "Doc A", Some([400, 300])),
+            None,
+            "two the same"
+        );
+        assert_eq!(
+            locate(std::slice::from_ref(&a), "renamed", Some([401, 299])),
+            Some([10.0, 20.0]),
+            "the only window, same size"
+        );
+        assert_eq!(
+            locate(std::slice::from_ref(&a), "Doc A", Some([10, 10])),
+            Some([10.0, 20.0]),
+            "the only window, same title"
+        );
+        assert_eq!(locate(std::slice::from_ref(&a), "popup", Some([10, 10])), None);
+        assert_eq!(locate(&[], "Doc A", Some([400, 300])), None);
+
+        // The fixture walked with no window, or two like it: nothing listed.
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        for places in [vec![], vec![places()[0].clone(), places()[0].clone()]] {
+            let mut bus = FakeBus::fixture();
+            let (_, listed) =
+                read_tree(&mut bus, target, &probe, &places, [0.0, 0.0, 800.0, 600.0], [800, 600]).unwrap();
+            let root = "/org/a11y/atspi/accessible/root";
+            assert!(
+                listed.iter().all(|l| l.obj.path == root),
+                "only the application: {places:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gtk4_role_names_and_numbers() {
+        assert_eq!(role("text-box"), ("field", false));
+        assert_eq!(role("text box"), ("field", false));
+        assert_eq!(role("window"), ("window", false));
+        assert_eq!(role_name_of(61), Some("text"));
+        assert_eq!(role_name_of(40), Some("password text"));
+        assert_eq!(role_name_of(39), None, "a panel keeps its name");
+        // A GTK 4 entry: name "text-box" on the bus, role 61.
+        let mut bus = FakeBus::fixture();
+        bus.nodes.get_mut(&obj(":1.5", "/name")).unwrap().0.role_name = "text-box".into();
+        bus.nodes.get_mut(&obj(":1.5", "/go")).unwrap().0.role_name = "Druckknopf".into();
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let (_, listed) = read_tree(
+            &mut bus,
+            target,
+            &probe,
+            &places(),
+            [100.0, 100.0, 400.0, 300.0],
+            [400, 300],
+        )
+        .unwrap();
+        let roles: Vec<(&str, Option<&str>)> = listed.iter().map(|l| (l.role.as_str(), l.title.as_deref())).collect();
+        assert!(roles.contains(&("field", Some("Name"))), "{roles:?}");
+        assert!(
+            roles.contains(&("button", Some("Go"))),
+            "a translated name: the number decides"
+        );
     }
 
     #[test]
@@ -667,7 +852,12 @@ pub mod tests {
         assert!(!has_state(&[], state::ENABLED));
         assert!(has_state(&[0, 1], 32));
         assert_eq!(
-            to_frame([150, 150, 10, 10], [100.0, 100.0, 200.0, 200.0], [400, 400]),
+            to_frame(
+                [50, 50, 10, 10],
+                [100.0, 100.0],
+                [100.0, 100.0, 200.0, 200.0],
+                [400, 400]
+            ),
             [100, 100, 20, 20]
         );
         let info = NodeInfo {

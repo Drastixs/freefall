@@ -1,0 +1,65 @@
+{
+"Virtual-1": {
+    "levels": {
+
+        "0": [
+                {
+                    "address": "0x563eaa123da0",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1920,
+                    "h": 1080,
+                    "alpha": 1,
+                    "namespace": "omarchy-background",
+                    "pid": 2300
+                }
+        ],
+        "1": [
+                {
+                    "address": "0x563eaa43c1d0",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1920,
+                    "h": 39,
+                    "alpha": 1,
+                    "namespace": "omarchy-bar-mist",
+                    "pid": 2300
+                }
+        ],
+        "2": [
+                {
+                    "address": "0x563eaa051740",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1920,
+                    "h": 26,
+                    "alpha": 1,
+                    "namespace": "omarchy-bar",
+                    "pid": 2300
+                },                {
+                    "address": "0x563eaff134c0",
+                    "x": 0,
+                    "y": 873,
+                    "w": 1920,
+                    "h": 207,
+                    "alpha": 1,
+                    "namespace": "omarchy-dock",
+                    "pid": 2300
+                }
+        ],
+        "3": [
+                {
+                    "address": "0x563eafefbaf0",
+                    "x": 1341,
+                    "y": 0,
+                    "w": 579,
+                    "h": 1080,
+                    "alpha": 1,
+                    "namespace": "omarchy-notifications",
+                    "pid": 2300
+                }
+        ]
+    }
+}
+}
+

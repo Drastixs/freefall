@@ -6,21 +6,26 @@ use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
-use crate::atspi::{self, Listed, PRESS_ACTIONS, Source};
+use crate::atspi::{self, Listed, PRESS_ACTIONS, Place, Source};
+
+/// The target's shown windows (by pid), from the compositor.
+pub type Places = Box<dyn FnMut(u32) -> Result<Vec<Place>, String>>;
 
 pub struct AtspiAx<S: Source> {
     pub src: S,
     probe: Box<dyn ProcessProbe>,
+    places: Places,
     /// Objects behind the last tree read (the session re-reads right before acting).
     listed: Vec<Listed>,
     last_target: Option<TargetBinding>,
 }
 
 impl<S: Source> AtspiAx<S> {
-    pub fn new(src: S, probe: Box<dyn ProcessProbe>) -> Self {
+    pub fn new(src: S, probe: Box<dyn ProcessProbe>, places: Places) -> Self {
         AtspiAx {
             src,
             probe,
+            places,
             listed: Vec::new(),
             last_target: None,
         }
@@ -29,7 +34,8 @@ impl<S: Source> AtspiAx<S> {
 
 impl<S: Source> Accessibility for AtspiAx<S> {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
-        let (roots, listed) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), region, frame)?;
+        let places = (self.places)(target.pid)?;
+        let (roots, listed) = atspi::read_tree(&mut self.src, target, self.probe.as_ref(), &places, region, frame)?;
         self.listed = listed;
         self.last_target = Some(target);
         Ok(roots)
@@ -61,14 +67,18 @@ impl<S: Source> Accessibility for AtspiAx<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atspi::tests::{Alive, FakeBus, obj};
+    use crate::atspi::tests::{Alive, FakeBus, obj, places};
     use freefall_client_core::privacy::element_table;
     use std::collections::HashMap;
 
     #[test]
     fn acts_on_the_listed_object_and_refuses_stale_ones() {
         let target = TargetBinding { pid: 10, start_time: 7 };
-        let mut ax = AtspiAx::new(FakeBus::fixture(), Box::new(Alive(HashMap::from([(10, 7)]))));
+        let mut ax = AtspiAx::new(
+            FakeBus::fixture(),
+            Box::new(Alive(HashMap::from([(10, 7)]))),
+            Box::new(|_| Ok(places())),
+        );
         let region = [100.0, 100.0, 400.0, 300.0];
         let roots = ax.tree(target, region, [400, 300]).unwrap();
         let (table, _) = element_table(&roots, target, [400, 300]);

@@ -2,8 +2,8 @@
 //! pid behind each connection, and per-object Accessible, Component, Text,
 //! Action and EditableText calls. The walk rules live in `atspi`.
 //!
-//! Never run on real Linux by its author: cross-checked from macOS; the Xvfb
-//! end-to-end test exercises it against at-spi2-core and a GTK app.
+//! Run on Omarchy 4.6.1 (Hyprland 0.57) against a GTK 4 app
+//! (`fixtures/gtk_fixture.py`).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -22,8 +22,8 @@ const COMPONENT: &str = "org.a11y.atspi.Component";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 const ACTION: &str = "org.a11y.atspi.Action";
-/// ATSPI_COORD_TYPE_SCREEN.
-const COORD_SCREEN: u32 = 0;
+/// ATSPI_COORD_TYPE_WINDOW: screen coordinates are not reliable on Wayland.
+const COORD_WINDOW: u32 = 1;
 /// A busy application must not stall the client.
 const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -135,7 +135,7 @@ impl Source for DbusSource {
         let (b, p) = (o.bus.as_str(), o.path.as_str());
         let interfaces: Vec<String> = self.call(b, p, ACCESSIBLE, "GetInterfaces", &())?;
         let extents = if interfaces.iter().any(|i| i == COMPONENT) {
-            self.call::<_, (i32, i32, i32, i32)>(b, p, COMPONENT, "GetExtents", &(COORD_SCREEN,))
+            self.call::<_, (i32, i32, i32, i32)>(b, p, COMPONENT, "GetExtents", &(COORD_WINDOW,))
                 .ok()
                 .map(|(x, y, w, h)| [x, y, w, h])
         } else {
