@@ -16,25 +16,18 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| "/".into())
 }
 
+/// Fixed paths under the home folder, as Omarchy uses (its Lua path,
+/// plugin folder and the systemd unit do not follow XDG variables).
 pub fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config"))
-        .join("freefall")
+    home().join(".config/freefall")
 }
 
 pub fn state_dir() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/state"))
-        .join("freefall")
+    home().join(".local/state/freefall")
 }
 
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/share"))
-        .join("freefall")
+    home().join(".local/share/freefall")
 }
 
 /// Write `bytes` to `path` through a temporary file, mode 0600.
