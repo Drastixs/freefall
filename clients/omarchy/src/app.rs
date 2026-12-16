@@ -323,6 +323,7 @@ impl App {
             self.done_at = None;
             if matches!(self.status.buddy, "done" | "error") {
                 self.status.buddy = "idle";
+                self.clear_label();
             }
         }
         self.push_status();
@@ -386,6 +387,12 @@ impl App {
             self.ui.send(&v);
             self.sent_status = Some(text);
         }
+    }
+
+    /// No label: the pill shows the word for the state.
+    fn clear_label(&mut self) {
+        self.status.label.clear();
+        self.status.detail.clear();
     }
 
     fn notice(&self, short: &str, full: &str, level: &str) {
@@ -844,6 +851,7 @@ impl App {
                 self.ui.send(&json!({"t": "answer", "text": full, "problem": true}));
                 self.status.buddy = "error";
                 self.status.busy = false;
+                self.clear_label();
                 self.done_at = Some(Instant::now());
             }
             BrainEvent::TaskUpdated(t) => {
@@ -885,6 +893,9 @@ impl App {
                             k.title = t.title.clone();
                         }
                         self.finish_task(state);
+                        // The last label ("Working") is old now: the pill
+                        // shows the state's own word ("Done").
+                        self.clear_label();
                         if state == "done" && self.status.buddy != "error" {
                             self.status.buddy = "done";
                             self.done_at = Some(Instant::now());
@@ -1045,6 +1056,7 @@ impl App {
         } else {
             self.queued.push((TEXT_EVENT.into(), data));
         }
+        self.clear_label(); // not the last task's "Paused" or "Working"
         self.status.buddy = "thinking";
         self.status.busy = true;
         Ok(())
@@ -1129,6 +1141,7 @@ impl App {
         } else if self.starting.is_some() {
             self.end_pending = Some(pointer);
         }
+        self.clear_label(); // not "Listening": the microphone is off
         self.status.buddy = "thinking";
         self.status.busy = true;
         Ok(())
