@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "freefall",
+  "name": "Freefall",
+  "version": "0.1.0",
+  "author": "Freefall",
+  "license": "MIT",
+  "description": "Freefall, the voice and screen agent: the Drop companion, the command box, confirmations, drawings, settings, history and onboarding. Talks to the freefall-omarchy daemon.",
+  "kinds": ["service", "bar-widget"],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Freefall",
+    "description": "The Drop: Freefall's status, and the command box to ask, talk, pick a mode and watch the steps.",
+    "category": "AI",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
