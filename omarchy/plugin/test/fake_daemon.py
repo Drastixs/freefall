@@ -41,15 +41,33 @@ def default_socket():
 
 def default_settings():
     return {
-        "mode": "background", "driveConsent": False, "confirmRisky": True, "countdown": 5,
-        "showBuddy": True, "followCursor": True, "drawingOn": True, "cursorSpeed": "normal",
+        "mode": "background",
+        "driveConsent": False,
+        "confirmRisky": True,
+        "countdown": 5,
+        "showBuddy": True,
+        "followCursor": True,
+        "drawingOn": True,
+        "cursorSpeed": "normal",
         "pointerTolerance": "standard",
-        "planner": {"url": "https://ai.example/v1", "model": "claude-sonnet-5-5", "keyEnv": "OPENAI_COMPATIBLE_API_KEY"},
-        "decider": {"url": "https://ai.example/v1", "model": "claude-haiku-5-5", "keyEnv": "DECIDER_COMPATIBLE_API_KEY"},
-        "stt": "parakeet:v3", "sttLanguage": "",
-        "captureMode": "screen", "privateApp": "",
-        "brainUrl": "ws://127.0.0.1:8765/v1/session", "autoStartBrain": True,
-        "onboarded": True, "consent": ["ai.example"],
+        "planner": {
+            "url": "https://ai.example/v1",
+            "model": "claude-sonnet-5-5",
+            "keyEnv": "OPENAI_COMPATIBLE_API_KEY",
+        },
+        "decider": {
+            "url": "https://ai.example/v1",
+            "model": "claude-haiku-5-5",
+            "keyEnv": "DECIDER_COMPATIBLE_API_KEY",
+        },
+        "stt": "parakeet:v3",
+        "sttLanguage": "",
+        "captureMode": "screen",
+        "privateApp": "",
+        "brainUrl": "ws://127.0.0.1:8765/v1/session",
+        "autoStartBrain": True,
+        "onboarded": True,
+        "consent": ["ai.example"],
     }
 
 
@@ -68,13 +86,34 @@ def sample_history(now):
         started = now - ago
         steps = []
         for j in range(nsteps):
-            steps.append({"text": ["Clicked Files", "Typed downloads", "Pressed Return", "Clicked Rename",
-                                   "Typed invoice.png", "Scrolled down", "Clicked Send"][j % 7],
-                          "glyph": "click", "ok": not (state == "failed" and j == nsteps - 1),
-                          "ms": 80 + 40 * j})
-        items.append({"id": "h%d" % (i + 1), "title": title, "mode": mode, "state": state,
-                      "started": started, "ended": started + dur, "steps": steps,
-                      "notes": "Stopped by you." if state == "stopped" else ""})
+            steps.append(
+                {
+                    "text": [
+                        "Clicked Files",
+                        "Typed downloads",
+                        "Pressed Return",
+                        "Clicked Rename",
+                        "Typed invoice.png",
+                        "Scrolled down",
+                        "Clicked Send",
+                    ][j % 7],
+                    "glyph": "click",
+                    "ok": not (state == "failed" and j == nsteps - 1),
+                    "ms": 80 + 40 * j,
+                }
+            )
+        items.append(
+            {
+                "id": "h%d" % (i + 1),
+                "title": title,
+                "mode": mode,
+                "state": state,
+                "started": started,
+                "ended": started + dur,
+                "steps": steps,
+                "notes": "Stopped by you." if state == "stopped" else "",
+            }
+        )
     return items
 
 
@@ -134,8 +173,16 @@ class Daemon:
         self.settings = default_settings()
         self.keys = set(["OPENAI_COMPATIBLE_API_KEY"])
         self.history = sample_history(time.time())
-        self.state = {"conn": args.conn, "mode": self.effective_mode(), "buddy": "idle", "label": "",
-                      "detail": "", "sending": self.sending_text(), "busy": False, "mic": False}
+        self.state = {
+            "conn": args.conn,
+            "mode": self.effective_mode(),
+            "buddy": "idle",
+            "label": "",
+            "detail": "",
+            "sending": self.sending_text(),
+            "busy": False,
+            "mic": False,
+        }
         self.hypr = Hypr()
         self.job = None
         self.confirms = {}
@@ -198,13 +245,22 @@ class Daemon:
             else:
                 self.settings[k] = v
         for k in ("planner", "decider"):
-            if self.settings[k].get("keyEnv") not in ("OPENAI_COMPATIBLE_API_KEY", "DECIDER_COMPATIBLE_API_KEY", "OPENAI_API_KEY"):
+            if self.settings[k].get("keyEnv") not in (
+                "OPENAI_COMPATIBLE_API_KEY",
+                "DECIDER_COMPATIBLE_API_KEY",
+                "OPENAI_API_KEY",
+            ):
                 return "unknown key name %s" % self.settings[k].get("keyEnv")
         return ""
 
     def sending_text(self):
-        hosts = sorted({(self.settings[k].get("url") or "").split("/")[2] for k in ("planner", "decider")
-                        if "//" in (self.settings[k].get("url") or "")})
+        hosts = sorted(
+            {
+                (self.settings[k].get("url") or "").split("/")[2]
+                for k in ("planner", "decider")
+                if "//" in (self.settings[k].get("url") or "")
+            }
+        )
         return "Your screen and requests go to " + " and ".join(hosts) + " while a task runs" if hosts else ""
 
     def send_to(self, client, msg):
@@ -333,7 +389,14 @@ class Daemon:
         elif t == "answer":
             if msg.get("action") == "insert":
                 self.log("event", {"t": "insert", "text": str(msg.get("text", ""))})
-                self.emit({"t": "notice", "short": "Inserted the answer", "full": "Typed the answer into the field you were in.", "level": "info"})
+                self.emit(
+                    {
+                        "t": "notice",
+                        "short": "Inserted the answer",
+                        "full": "Typed the answer into the field you were in.",
+                        "level": "info",
+                    }
+                )
         elif t == "history":
             if msg.get("action") == "clear":
                 self.history = []
@@ -408,8 +471,11 @@ class Daemon:
     def screen_points(self):
         x, y, w, h = self.hypr.screen()
         return {
-            "a": (x + w * 0.25, y + h * 0.30), "b": (x + w * 0.70, y + h * 0.55),
-            "c": (x + w * 0.45, y + h * 0.75), "center": (x + w / 2, y + h / 2), "geom": (x, y, w, h),
+            "a": (x + w * 0.25, y + h * 0.30),
+            "b": (x + w * 0.70, y + h * 0.55),
+            "c": (x + w * 0.45, y + h * 0.75),
+            "center": (x + w / 2, y + h / 2),
+            "geom": (x, y, w, h),
         }
 
     async def ask_confirm(self, summary, x=None, y=None):
@@ -434,10 +500,27 @@ class Daemon:
 
     def begin_task(self, title):
         self.task_seq += 1
-        task = {"id": "t%d-%d" % (int(time.time()), self.task_seq), "state": "active", "title": title, "notes": "",
-                "started": time.time(), "ended": 0, "mode": self.settings["mode"], "steps": []}
-        self.emit({"t": "task", "id": task["id"], "state": "active", "title": title, "notes": "",
-                   "started": task["started"], "ended": 0})
+        task = {
+            "id": "t%d-%d" % (int(time.time()), self.task_seq),
+            "state": "active",
+            "title": title,
+            "notes": "",
+            "started": time.time(),
+            "ended": 0,
+            "mode": self.settings["mode"],
+            "steps": [],
+        }
+        self.emit(
+            {
+                "t": "task",
+                "id": task["id"],
+                "state": "active",
+                "title": title,
+                "notes": "",
+                "started": task["started"],
+                "ended": 0,
+            }
+        )
         return task
 
     def step(self, task, text, ok=True, ms=120, glyph="click"):
@@ -449,8 +532,17 @@ class Daemon:
         task["state"] = state
         task["ended"] = time.time()
         task["notes"] = notes
-        self.emit({"t": "task", "id": task["id"], "state": state, "title": task["title"], "notes": notes,
-                   "started": task["started"], "ended": task["ended"]})
+        self.emit(
+            {
+                "t": "task",
+                "id": task["id"],
+                "state": state,
+                "title": task["title"],
+                "notes": notes,
+                "started": task["started"],
+                "ended": task["ended"],
+            }
+        )
         item = {k: task[k] for k in ("id", "title", "mode", "state", "started", "ended", "steps", "notes")}
         self.history.insert(0, item)
         self.history = self.history[:200]
@@ -510,14 +602,27 @@ class Daemon:
 
     async def sc_states(self, hold=3.0):
         hold = float(hold)
-        labels = {"idle": "", "listening": "Listening", "thinking": "Thinking", "working": "Working",
-                  "waiting": "Waiting for you", "paused": "Paused", "error": "That did not work", "done": "Done"}
+        labels = {
+            "idle": "",
+            "listening": "Listening",
+            "thinking": "Thinking",
+            "working": "Working",
+            "waiting": "Waiting for you",
+            "paused": "Paused",
+            "error": "That did not work",
+            "done": "Done",
+        }
         for s in ["idle", "listening", "thinking", "working", "waiting", "paused", "error", "done"]:
             self.log("event", {"t": "showing-state", "state": s})
             if s == "listening":
                 self.level_job = asyncio.ensure_future(self.levels(hold))
-            self.set_state(buddy=s, label=labels[s], detail="Clicking Save" if s == "working" else "",
-                           busy=s not in ("idle", "done", "error"), mic=s == "listening")
+            self.set_state(
+                buddy=s,
+                label=labels[s],
+                detail="Clicking Save" if s == "working" else "",
+                busy=s not in ("idle", "done", "error"),
+                mic=s == "listening",
+            )
             await asyncio.sleep(hold)
         self.set_state(buddy="idle", label="", busy=False, mic=False)
 
@@ -527,8 +632,13 @@ class Daemon:
         if name == "listening":
             self.stop_levels()
             self.level_job = asyncio.ensure_future(self.levels(600))
-        self.set_state(buddy=name, label=label if label is not None else name.capitalize(), detail=detail,
-                       busy=name not in ("idle", "done", "error"), mic=name == "listening")
+        self.set_state(
+            buddy=name,
+            label=label if label is not None else name.capitalize(),
+            detail=detail,
+            busy=name not in ("idle", "done", "error"),
+            mic=name == "listening",
+        )
 
     async def sc_flight(self, count=3):
         p = self.screen_points()
@@ -557,13 +667,24 @@ class Daemon:
         self.emit({"t": "say", "text": text})
 
     async def sc_answer(self):
-        self.emit({"t": "answer", "text": "Your Wi-Fi password is hunter2-correct-horse. It is in Settings > Wi-Fi > Home.", "problem": False})
+        self.emit(
+            {
+                "t": "answer",
+                "text": "Your Wi-Fi password is hunter2-correct-horse. It is in Settings > Wi-Fi > Home.",
+                "problem": False,
+            }
+        )
 
     async def sc_error(self):
         self.set_state(buddy="error", label="The model refused the key", busy=False)
-        self.emit({"t": "notice", "short": "The model refused the key",
-                   "full": "The planner answered 401 Unauthorized: the API key was not accepted. Check Settings > Models.",
-                   "level": "error"})
+        self.emit(
+            {
+                "t": "notice",
+                "short": "The model refused the key",
+                "full": "The planner answered 401 Unauthorized: the API key was not accepted. Check Settings > Models.",
+                "level": "error",
+            }
+        )
         # A real daemon leaves the error state when the next task starts; the
         # UI shows it for 4 s. Do not keep it, so later state messages are clean.
         await asyncio.sleep(4.5)
@@ -572,8 +693,16 @@ class Daemon:
     async def sc_notices(self, gap=2.5):
         for level, short, full in [
             ("info", "Back online", "Freefall is connected to the brain again."),
-            ("warn", "Lost the brain. Reconnecting", "Freefall lost its connection to the brain. It is reconnecting by itself (try 1 of 5)."),
-            ("error", "Can't reach the brain", "Freefall could not reach the brain after 5 tries. Check Settings > Models."),
+            (
+                "warn",
+                "Lost the brain. Reconnecting",
+                "Freefall lost its connection to the brain. It is reconnecting by itself (try 1 of 5).",
+            ),
+            (
+                "error",
+                "Can't reach the brain",
+                "Freefall could not reach the brain after 5 tries. Check Settings > Models.",
+            ),
         ]:
             self.emit({"t": "notice", "short": short, "full": full, "level": level})
             await asyncio.sleep(float(gap))
@@ -582,11 +711,69 @@ class Daemon:
         p = self.screen_points()
         x, y, w, h = p["geom"]
         ttl = int(ttl)
-        self.emit({"t": "draw", "id": "box1", "shape": "box", "x": x + w * 0.08, "y": y + h * 0.15, "w": 260, "h": 120, "text": "Inspect", "ttl_ms": ttl})
-        self.emit({"t": "draw", "id": "hl1", "shape": "highlight", "x": x + w * 0.40, "y": y + h * 0.15, "w": 240, "h": 60, "color": "sky", "ttl_ms": ttl})
-        self.emit({"t": "draw", "id": "circle1", "shape": "circle", "x": x + w * 0.72, "y": y + h * 0.12, "w": 150, "h": 110, "color": "red", "ttl_ms": ttl})
-        self.emit({"t": "draw", "id": "arrow1", "shape": "arrow", "x1": x + w * 0.20, "y1": y + h * 0.65, "x2": x + w * 0.42, "y2": y + h * 0.45, "ttl_ms": ttl})
-        self.emit({"t": "draw", "id": "label1", "shape": "label", "x": x + w * 0.62, "y": y + h * 0.55, "text": "Click Save here", "color": "green", "ttl_ms": ttl})
+        self.emit(
+            {
+                "t": "draw",
+                "id": "box1",
+                "shape": "box",
+                "x": x + w * 0.08,
+                "y": y + h * 0.15,
+                "w": 260,
+                "h": 120,
+                "text": "Inspect",
+                "ttl_ms": ttl,
+            }
+        )
+        self.emit(
+            {
+                "t": "draw",
+                "id": "hl1",
+                "shape": "highlight",
+                "x": x + w * 0.40,
+                "y": y + h * 0.15,
+                "w": 240,
+                "h": 60,
+                "color": "sky",
+                "ttl_ms": ttl,
+            }
+        )
+        self.emit(
+            {
+                "t": "draw",
+                "id": "circle1",
+                "shape": "circle",
+                "x": x + w * 0.72,
+                "y": y + h * 0.12,
+                "w": 150,
+                "h": 110,
+                "color": "red",
+                "ttl_ms": ttl,
+            }
+        )
+        self.emit(
+            {
+                "t": "draw",
+                "id": "arrow1",
+                "shape": "arrow",
+                "x1": x + w * 0.20,
+                "y1": y + h * 0.65,
+                "x2": x + w * 0.42,
+                "y2": y + h * 0.45,
+                "ttl_ms": ttl,
+            }
+        )
+        self.emit(
+            {
+                "t": "draw",
+                "id": "label1",
+                "shape": "label",
+                "x": x + w * 0.62,
+                "y": y + h * 0.55,
+                "text": "Click Save here",
+                "color": "green",
+                "ttl_ms": ttl,
+            }
+        )
 
     def shape_lines(self, ttl):
         """One draw line for each shape of DESIGN.md's geometry table, on a 5 x 3 grid."""
@@ -624,18 +811,42 @@ class Daemon:
                 m.update({"x": cx, "y": cy})
                 m.update(extra)
             elif name == "line":
-                m.update({"x1": cx, "y1": cy, "x2": cx + 200, "y2": cy + 90, "width": 6, "color": "green", "text": "line w6"})
+                m.update(
+                    {"x1": cx, "y1": cy, "x2": cx + 200, "y2": cy + 90, "width": 6, "color": "green", "text": "line w6"}
+                )
             elif name == "arrow":
                 m.update({"x1": cx, "y1": cy + 100, "x2": cx + 200, "y2": cy, "text": "arrow"})
             elif name == "arrow-pts":
-                m.update({"shape": "arrow", "x1": cx, "y1": cy, "x2": cx + 200, "y2": cy + 40,
-                          "pts": [[cx, cy], [cx + 100, cy + 110], [cx + 200, cy + 40]], "color": "sky"})
+                m.update(
+                    {
+                        "shape": "arrow",
+                        "x1": cx,
+                        "y1": cy,
+                        "x2": cx + 200,
+                        "y2": cy + 40,
+                        "pts": [[cx, cy], [cx + 100, cy + 110], [cx + 200, cy + 40]],
+                        "color": "sky",
+                    }
+                )
             elif name in ("stroke", "pen", "marker"):
-                m.update({"pts": wave(cx, cy - 40), "color": {"stroke": "red", "pen": "#5E9BFF", "marker": "yellow"}[name]})
+                m.update(
+                    {"pts": wave(cx, cy - 40), "color": {"stroke": "red", "pen": "#5E9BFF", "marker": "yellow"}[name]}
+                )
             elif name == "step-bound":
                 m.update({"shape": "step", "x": cx, "y": cy, "w": 160, "h": 60, "k": 5})
             out.append(m)
-        out.append({"t": "draw", "id": "s-unknown", "shape": "spiral", "x": x + 10, "y": y + 10, "w": 50, "h": 50, "ttl_ms": ttl})
+        out.append(
+            {
+                "t": "draw",
+                "id": "s-unknown",
+                "shape": "spiral",
+                "x": x + 10,
+                "y": y + 10,
+                "w": 50,
+                "h": 50,
+                "ttl_ms": ttl,
+            }
+        )
         return out
 
     async def sc_shapes(self, ttl=0):
@@ -651,8 +862,16 @@ class Daemon:
     async def sc_guide(self):
         p = self.screen_points()
         self.set_state(mode="guide", buddy="working", label="Working", detail="Showing you", busy=True)
-        self.emit({"t": "point", "x": p["b"][0], "y": p["b"][1], "label": "This is the Save button", "hold_ms": 6000,
-                   "box": [p["b"][0] - 60, p["b"][1] - 20, 120, 40]})
+        self.emit(
+            {
+                "t": "point",
+                "x": p["b"][0],
+                "y": p["b"][1],
+                "label": "This is the Save button",
+                "hold_ms": 6000,
+                "box": [p["b"][0] - 60, p["b"][1] - 20, 120, 40],
+            }
+        )
         await asyncio.sleep(6.5)
         self.set_state(mode=self.settings["mode"], buddy="idle", label="", detail="", busy=False)
 
@@ -703,9 +922,14 @@ class Daemon:
             elif cmd == "send":
                 self.emit(json.loads(rest))
             elif cmd == "status":
-                reply = {"ok": True, "clients": len(self.clients), "state": self.state,
-                         "settings": self.settings_line()["settings"], "keys": sorted(self.keys),
-                         "ptr": any(c.wants_ptr for c in self.clients)}
+                reply = {
+                    "ok": True,
+                    "clients": len(self.clients),
+                    "state": self.state,
+                    "settings": self.settings_line()["settings"],
+                    "keys": sorted(self.keys),
+                    "ptr": any(c.wants_ptr for c in self.clients),
+                }
             else:
                 reply = {"ok": False, "error": "unknown command"}
         except Exception as e:  # report, keep serving
