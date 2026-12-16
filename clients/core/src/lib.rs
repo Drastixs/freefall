@@ -15,7 +15,9 @@ pub mod privacy;
 pub use freefall_protocol as protocol;
 pub mod runner;
 pub mod safety;
+pub mod owner;
 pub mod session;
+pub mod show;
 pub mod transport;
 
 pub use session::{Client, ClientConfig};

@@ -193,6 +193,17 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// `screen` or `app` (Private mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    /// False: the owner asks the brain to skip confirmations (owner sessions only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<bool>,
+    /// Owner proof: a fresh nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -324,6 +335,9 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    /// HMAC-SHA256(token, "freefall owner brain\n" + nonce) from an owned brain.
+    #[serde(default)]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -402,6 +416,11 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    /// A list of lines, or one string.
+    #[serde(default)]
+    pub notes: Option<Value>,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
@@ -415,7 +434,11 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    /// `computer.safety.started` / `computer.safety.finished`, `ink.draw`,
+    /// `clock.report` and the live events: the type and the raw data, for a
+    /// client with UI.
     Other(String),
+    Data(String, Value),
 }
 
 impl BrainEvent {
@@ -443,6 +466,9 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::SAFETY_STARTED | ev::SAFETY_FINISHED | ev::INK_DRAW | ev::LIVE_STATE | ev::LIVE_TRANSCRIPT => {
+                BrainEvent::Data(env.kind.clone(), env.data.clone())
+            }
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

@@ -25,6 +25,8 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # Plain ws:// to a loopback brain; no TLS stack until a remote brain is supported.
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+# HMAC-SHA256 for the owner proof between the daemon and the brain it starts.
+sha2 = { version = "=0.10.9", default-features = false }
 # The brain's deny patterns: regex for the linear-time parts, fancy-regex for
 # the look-around and possessive groups the Python patterns use (backtracking
 # like Python's re, with a backtrack limit; an exceeded limit denies).
