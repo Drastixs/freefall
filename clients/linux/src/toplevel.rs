@@ -162,21 +162,28 @@ fn wait(
 
 /// RGB from the shm bytes; formats are little-endian words.
 fn to_rgb(bytes: &[u8], format: wl_shm::Format, w: u32, h: u32, stride: u32, y_invert: bool) -> Result<Canvas, String> {
-    let (r, g, b) = match format {
-        wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => (2, 1, 0),
-        wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888 => (0, 1, 2),
+    use wl_shm::Format as F;
+    // Bit shifts of R, G and B in the little-endian word, and the bits each has.
+    let (r, g, b, bits) = match format {
+        F::Argb8888 | F::Xrgb8888 => (16, 8, 0, 8),
+        F::Abgr8888 | F::Xbgr8888 => (0, 8, 16, 8),
+        F::Argb2101010 | F::Xrgb2101010 => (20, 10, 0, 10),
+        F::Abgr2101010 | F::Xbgr2101010 => (0, 10, 20, 10),
         other => return Err(format!("window capture: pixel format {other:?} is not handled")),
     };
+    let mask = (1u32 << bits) - 1;
+    let drop = bits - 8;
     let mut out = Canvas::black(w, h);
     for y in 0..h as usize {
         let src_y = if y_invert { h as usize - 1 - y } else { y };
         let row = &bytes[src_y * stride as usize..][..w as usize * 4];
         let dst = &mut out.rgb[y * w as usize * 3..][..w as usize * 3];
         for (px, d) in row.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
-            // Premultiplied alpha over black: the colour bytes as they are.
-            d[0] = px[r];
-            d[1] = px[g];
-            d[2] = px[b];
+            // Premultiplied alpha over black: the colour values as they are.
+            let word = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+            d[0] = (((word >> r) & mask) >> drop) as u8;
+            d[1] = (((word >> g) & mask) >> drop) as u8;
+            d[2] = (((word >> b) & mask) >> drop) as u8;
         }
     }
     Ok(out)
@@ -196,6 +203,7 @@ pub fn capture(address: &str) -> Result<Canvas, String> {
     let version2 = wayland_client::Proxy::version(&manager) >= 2;
     let mut state = State::default();
     let frame = manager.capture_toplevel(0, handle, &qh, ());
+    let mut parts: Option<(wl_shm_pool::WlShmPool, wl_buffer::WlBuffer)> = None;
     let result = (|| {
         // Version 2 ends the buffer list with buffer_done; version 1 sends one.
         wait(&conn, &mut queue, &mut state, end, |s| {
@@ -213,18 +221,21 @@ pub fn capture(address: &str) -> Result<Canvas, String> {
         let pool = shm.create_pool(file.as_fd(), size as i32, &qh, ());
         let buffer = pool.create_buffer(0, w as i32, h as i32, stride as i32, format, &qh, ());
         frame.copy(&buffer, 1);
+        parts = Some((pool, buffer));
         let copied = wait(&conn, &mut queue, &mut state, end, |s| s.ready);
-        let canvas = copied.and_then(|_| {
+        copied.and_then(|_| {
             let mut bytes = vec![0u8; size];
             file.read_exact_at(&mut bytes, 0)
                 .map_err(|err| format!("memfd: {err}"))?;
             to_rgb(&bytes, format, w, h, stride, state.y_invert)
-        });
+        })
+    })();
+    // The frame first, so the compositor lets go of the buffer before it goes.
+    frame.destroy();
+    if let Some((pool, buffer)) = parts {
         buffer.destroy();
         pool.destroy();
-        canvas
-    })();
-    frame.destroy();
+    }
     manager.destroy();
     let _ = conn.flush();
     result
@@ -253,5 +264,18 @@ mod tests {
         let flipped = to_rgb(&bytes, wl_shm::Format::Xbgr8888, 2, 2, 12, true).unwrap();
         assert_eq!(&flipped.rgb[..6], &[7, 8, 9, 10, 11, 12]);
         assert!(to_rgb(&bytes, wl_shm::Format::Rgb565, 2, 2, 12, false).is_err());
+    }
+
+    #[test]
+    fn ten_bit_words_to_rgb() {
+        // One pixel: R = 1023, G = 512, B = 4 (10 bits each), X in the top bits.
+        let word = |r: u32, g: u32, b: u32, swap: bool| {
+            let (hi, lo) = if swap { (b, r) } else { (r, b) };
+            (0b11 << 30 | hi << 20 | g << 10 | lo).to_le_bytes()
+        };
+        let x = to_rgb(&word(1023, 512, 4, false), wl_shm::Format::Xrgb2101010, 1, 1, 4, false).unwrap();
+        assert_eq!(x.rgb, vec![255, 128, 1]);
+        let a = to_rgb(&word(1023, 512, 4, true), wl_shm::Format::Abgr2101010, 1, 1, 4, false).unwrap();
+        assert_eq!(a.rgb, vec![255, 128, 1]);
     }
 }

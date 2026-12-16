@@ -358,6 +358,7 @@ impl<S: Screen> HyprCapture<S> {
         if keep.is_empty() {
             return Err("no target window".into());
         }
+        let mut last_err = None;
         for _ in 0..LAYOUT_TRIES {
             self.live()?;
             let monitors = self.screen.monitors()?;
@@ -368,10 +369,23 @@ impl<S: Screen> HyprCapture<S> {
             let Some(windows) = planned_windows(&clients, &monitors, target, keep, monitor.logical()) else {
                 continue;
             };
-            let images = windows
+            // The export protocol names a window by the low 32 bits of its
+            // address only: refuse if another window has the same handle.
+            if handles_clash(&clients, &windows)? {
+                return Err("window capture: another window has the same capture handle as the target".into());
+            }
+            let images = match windows
                 .iter()
                 .map(|w| self.screen.grab_window(w))
-                .collect::<Result<Vec<Canvas>, String>>()?;
+                .collect::<Result<Vec<Canvas>, String>>()
+            {
+                Ok(images) => images,
+                Err(err) => {
+                    // A popup or an animation that is not complete: try again.
+                    last_err = Some(err);
+                    continue;
+                }
+            };
             let after = self.screen.clients()?;
             let still: Vec<Client> = after
                 .into_iter()
@@ -386,9 +400,30 @@ impl<S: Screen> HyprCapture<S> {
         }
         // Still moving, or the plan is stale: a black frame shows nothing,
         // and the next cycle plans from the live layout.
+        if let Some(err) = last_err {
+            return Err(err);
+        }
         let [_, _, w, h] = plan.region;
-        encode(Canvas::black(w.max(1.0) as u32, h.max(1.0) as u32), Some(target))
+        let scale = monitor.scale.max(1e-3);
+        encode(
+            Canvas::black((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32),
+            Some(target),
+        )
     }
+}
+
+/// True when a window that is not one of `windows` has the same export
+/// handle (low 32 bits of the address) as one of them.
+fn handles_clash(clients: &[Client], windows: &[Client]) -> Result<bool, String> {
+    for w in windows {
+        let mine = crate::toplevel::handle(&w.address)?;
+        for c in clients.iter().filter(|c| c.address != w.address) {
+            if crate::toplevel::handle(&c.address).ok() == Some(mine) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 impl<S: Screen> Capture for HyprCapture<S> {
@@ -477,6 +512,18 @@ mod tests {
         assert!(w.iter().all(|w| w.on_screen));
         let none = window_infos(&parse_clients(CLIENTS).unwrap(), &m, &Probe(HashMap::new()));
         assert!(none.is_empty(), "no live owner, no window");
+    }
+
+    #[test]
+    fn a_shared_capture_handle_is_refused() {
+        let c = parse_clients(CLIENTS).unwrap();
+        let target = vec![c[1].clone()];
+        assert_eq!(handles_clash(&c, &target), Ok(false));
+        let mut twin = c.clone();
+        // Same low 32 bits, 4 GiB apart.
+        let low = crate::toplevel::handle(&c[1].address).unwrap();
+        twin[0].address = format!("0x1{low:08x}");
+        assert_eq!(handles_clash(&twin, &target), Ok(true));
     }
 
     #[test]

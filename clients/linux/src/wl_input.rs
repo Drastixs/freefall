@@ -151,6 +151,21 @@ pub trait Desk {
     fn cursor(&self) -> Result<hypr::CursorPos, String>;
     fn active_window(&self) -> Result<Option<hypr::Client>, String>;
     fn layer_focus(&self) -> Result<Vec<hypr::LayerFocus>, String>;
+    /// True while the screen is locked: the lock screen has the keyboard and
+    /// the pointer, whatever `active_window` says.
+    fn locked(&self) -> Result<bool, String>;
+}
+
+/// Omarchy locks the screen with hyprlock (ext-session-lock). Hyprland's IPC
+/// does not report the lock, so look for the process.
+pub fn hyprlock_running() -> Result<bool, String> {
+    let dir = std::fs::read_dir("/proc").map_err(|err| format!("/proc: {err}"))?;
+    Ok(dir.flatten().any(|e| {
+        e.file_name()
+            .to_str()
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim_end() == "hyprlock")
+    }))
 }
 
 /// The live desktop through the IPC socket.
@@ -171,6 +186,9 @@ impl Desk for LiveDesk {
     }
     fn layer_focus(&self) -> Result<Vec<hypr::LayerFocus>, String> {
         hypr::layer_focus()
+    }
+    fn locked(&self) -> Result<bool, String> {
+        hyprlock_running()
     }
 }
 
@@ -532,6 +550,9 @@ impl<S: Sink, D: Desk> Input for WlInput<S, D> {
             Mode::DryRun | Mode::Guide => return Err("bad_command: this mode posts nothing".into()),
         }
         input::ops(events)?; // refuse a bad key before anything goes out
+        if self.desk.locked()? {
+            return Err("session_locked: the screen is locked; input is refused until it is unlocked".into());
+        }
         self.layout = hypr::layout_box(&self.desk.monitors()?).ok_or("no monitor")?;
         if let Some(target) = target {
             check_target(events, target, &self.desk)?;
@@ -645,6 +666,7 @@ mod tests {
         active_pid: Rc<Cell<i64>>,
         fail: Rc<Cell<bool>>,
         reads: Rc<Cell<usize>>,
+        locked: Rc<Cell<bool>>,
     }
     impl FakeDesk {
         fn new() -> Self {
@@ -657,6 +679,7 @@ mod tests {
                 active_pid: Rc::new(Cell::new(5305)),
                 fail: Rc::new(Cell::new(false)),
                 reads: Rc::new(Cell::new(0)),
+                locked: Rc::new(Cell::new(false)),
             }
         }
         fn read(&self) -> Result<(), String> {
@@ -698,6 +721,9 @@ mod tests {
             self.read()?;
             Ok(self.layers.borrow().clone())
         }
+        fn locked(&self) -> Result<bool, String> {
+            Ok(self.locked.get())
+        }
     }
 
     const FLOAT: TargetBinding = TargetBinding {
@@ -731,6 +757,26 @@ mod tests {
             }
         }
         down
+    }
+
+    #[test]
+    fn nothing_goes_out_while_the_screen_is_locked() {
+        let (mut i, rec, desk) = input();
+        desk.locked.set(true);
+        let typing = [
+            PlannedEvent::KeyDown { key: "a".into() },
+            PlannedEvent::KeyUp { key: "a".into() },
+        ];
+        let err = i.post(&typing, Mode::Drive, None).unwrap_err();
+        assert!(err.starts_with("session_locked"), "{err}");
+        assert!(
+            !rec.log
+                .borrow()
+                .iter()
+                .any(|r| matches!(r, Rec::Key(..) | Rec::Button(..)))
+        );
+        desk.locked.set(false);
+        assert!(i.post(&typing, Mode::Drive, None).is_ok());
     }
 
     #[test]
