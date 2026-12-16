@@ -250,7 +250,6 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             placeholderText: "Ask Freefall to do something"
             font.family: root.fontFamily
-            font.pixelSize: Style.font.body
             background: Item {}
             onAccepted: {
               if (root.sv && root.sv.ask(text)) text = ""

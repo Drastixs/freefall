@@ -28,8 +28,6 @@ Column {
     text: root.value
     password: root.password
     placeholderText: root.placeholder
-    font.family: Style.font.family
-    font.pixelSize: Style.font.body
     onEditingFinished: if (text !== root.value) root.committed(text)
   }
   Text {

@@ -15,7 +15,7 @@ case $cmd in
     : > "$dir/daemon.log"
     systemd-run --user --quiet --unit=ff-fake-daemon --collect \
       python3 "$dir/fake_daemon.py" --socket "$sock" serve --log "$dir/daemon.log" "$@"
-    for _ in $(seq 50); do [[ -S $sock ]] && break; sleep 0.1; done
+    for _ in $(seq 200); do [[ -S $sock.ctl ]] && break; sleep 0.1; done
     omarchy-shell freefall useSocket "$sock" ;;
   stop)
     omarchy-shell freefall useSocket "" || true

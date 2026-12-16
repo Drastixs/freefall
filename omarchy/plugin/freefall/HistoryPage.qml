@@ -53,8 +53,6 @@ Item {
       anchors.topMargin: Style.space(10)
       width: parent.width
       placeholderText: "Search tasks"
-      font.family: Style.font.family
-      font.pixelSize: Style.font.body
       onTextChanged: root.query = text
     }
 

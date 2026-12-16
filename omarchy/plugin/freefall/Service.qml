@@ -327,8 +327,11 @@ Item {
       holdUntil = t + (Number(m.hold_ms) > 0 ? Number(m.hold_ms) / 1000 : 6) + (flight ? flight.duration : 0)
       if (m.box && m.box.length === 4)
         addDrawing({ id: "point-box", shape: "highlight", x: m.box[0], y: m.box[1], w: m.box[2], h: m.box[3], ttl_ms: Number(m.hold_ms) || 6000 })
-      if (m.label)
-        addDrawing({ id: "point-label", shape: "label", x: Number(m.x), y: Number(m.y) + 18, text: String(m.label), ttl_ms: Number(m.hold_ms) || 6000 })
+      if (m.label) {
+        // Above the target: the Drop's pill is below it.
+        var top = (m.box && m.box.length === 4) ? Number(m.box[1]) : Number(m.y) - 14
+        addDrawing({ id: "point-label", shape: "label", x: Number(m.x), y: Math.max(8, top - 34), text: String(m.label), ttl_ms: Number(m.hold_ms) || 6000 })
+      }
       break
     case "draw": addDrawing(m); break
     case "clear":
@@ -408,9 +411,10 @@ Item {
   function applyTask(m) {
     var next = {
       id: String(m.id), state: String(m.state || "active"), title: String(m.title || ""),
-      notes: String(m.notes || ""), started: Number(m.started) || Date.now() / 1000, ended: Number(m.ended) || 0
+      notes: String(m.notes || ""), started: Number(m.started) || (task && task.id === String(m.id) ? task.started : Date.now() / 1000), ended: Number(m.ended) || 0
     }
-    if (!task || task.id !== next.id) steps = []
+    // A daemon that restarts can use the same id again: a new start time is a new task.
+    if (!task || task.id !== next.id || (Number(m.started) > 0 && task.started !== next.started)) steps = []
     task = next
     now = Date.now() / 1000
   }

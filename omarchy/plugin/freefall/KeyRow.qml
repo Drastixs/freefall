@@ -44,8 +44,6 @@ Column {
       width: root.width - saveButton.width - removeButton.width - Style.space(16)
       password: true
       placeholderText: root.stored ? "Paste a new key to replace it" : "Paste the key"
-      font.family: Style.font.family
-      font.pixelSize: Style.font.body
       onAccepted: saveButton.clicked()
     }
     Button {

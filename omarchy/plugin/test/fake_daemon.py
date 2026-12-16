@@ -147,6 +147,9 @@ class Daemon:
     # ---- output -----------------------------------------------------------
 
     def log(self, direction, msg):
+        if isinstance(msg, dict) and msg.get("t") == "key" and "value" in msg:
+            # Never write a key to the log, only its length.
+            msg = dict(msg, value="<%d chars>" % len(str(msg.get("value") or "")))
         if self.logf:
             self.logf.write(json.dumps({"time": round(time.time(), 3), "dir": direction, "msg": msg}) + "\n")
 
@@ -375,7 +378,7 @@ class Daemon:
 
     def begin_task(self, title):
         self.task_seq += 1
-        task = {"id": "t%d" % self.task_seq, "state": "active", "title": title, "notes": "",
+        task = {"id": "t%d-%d" % (int(time.time()), self.task_seq), "state": "active", "title": title, "notes": "",
                 "started": time.time(), "ended": 0, "mode": self.settings["mode"], "steps": []}
         self.emit({"t": "task", "id": task["id"], "state": "active", "title": title, "notes": "",
                    "started": task["started"], "ended": 0})
@@ -505,6 +508,10 @@ class Daemon:
         self.emit({"t": "notice", "short": "The model refused the key",
                    "full": "The planner answered 401 Unauthorized: the API key was not accepted. Check Settings > Models.",
                    "level": "error"})
+        # A real daemon leaves the error state when the next task starts; the
+        # UI shows it for 4 s. Do not keep it, so later state messages are clean.
+        await asyncio.sleep(4.5)
+        self.set_state(buddy="idle", label="")
 
     async def sc_notices(self, gap=2.5):
         for level, short, full in [

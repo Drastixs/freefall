@@ -2,6 +2,8 @@
 # Type on the VM's QEMU keyboard while holding the VM's shared lock
 # (/tmp/ffvm.lock), so another tester's pointer or keys do not interleave.
 #   omarchy/plugin/test/kbd 'type open files' 'key ret' ...
+# Other steps: 'move X Y' (pointer), 'click [left|right]' (QEMU mouse button at
+# the pointer), 'wait SECONDS', 'grab NAME' (screenshot to ~/ff-plugin/shots).
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$here/../../test/vm/common.sh"
@@ -9,8 +11,22 @@ ff_ssh 'flock /tmp/ffvm.lock -c "touch /tmp/ffvm.kbd.held; while [ -e /tmp/ffvm.
 holder=$!
 for _ in $(seq 600); do ff_ssh 'test -e /tmp/ffvm.kbd.held' && break; sleep 0.1; done
 trap 'ff_ssh "rm -f /tmp/ffvm.kbd.held"; wait $holder 2>/dev/null || true' EXIT
+click() {
+  local b=${1:-left} e=""
+  for down in true false; do
+    e+="{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"btn\",\"data\":{\"down\":$down,\"button\":\"$b\"}}]}}"$'\n'
+  done
+  printf %s "$e" | ff_qmp >/dev/null
+}
 for step in "$@"; do
   # shellcheck disable=SC2086
-  "$here/../../test/vm/keys" $step
+  set -- $step
+  case $1 in
+    move) "$here/../../test/vm/run" "hyprctl eval 'hl.dispatch(hl.dsp.cursor.move({ x = $2, y = $3 }))' >/dev/null" ;;
+    click) click "${2:-left}" ;;
+    wait) sleep "$2" ;;
+    grab) "$here/../../test/vm/run" "grim -t png - >/dev/null; sleep 0.3; grim -t png ~/ff-plugin/shots/$2.png" ;;
+    *) "$here/../../test/vm/keys" "$@" ;;
+  esac
   sleep 0.15
 done

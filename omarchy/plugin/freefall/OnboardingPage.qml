@@ -323,8 +323,6 @@ Item {
           id: practiceField
           width: parent.width - tryButton.width - Style.space(8)
           text: "Open the downloads folder"
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
           onAccepted: tryButton.clicked()
         }
         Button {
