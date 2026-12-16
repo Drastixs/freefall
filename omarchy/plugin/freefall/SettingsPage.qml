@@ -321,7 +321,7 @@ Item {
           model: [
             { keys: "Super Alt A (hold)", what: "Talk: hold to speak, let go to send" },
             { keys: "Super Ctrl Shift F", what: "Open the command box" },
-            { keys: "Esc", what: "Clear drawings; twice within 1 s stops everything" },
+            { keys: "Esc", what: "Stop speech and clear drawings (in an action, stop the task); twice within 1 s stops everything" },
             { keys: "Return / Esc", what: "Now (after you click the confirmation) / Cancel" }
           ]
           Row {

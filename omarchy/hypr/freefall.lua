@@ -14,6 +14,10 @@ o.bind_hold(
 -- Open or close the command box.
 o.bind("SUPER + CTRL + SHIFT + F", "Freefall: command box", "freefall-omarchy ctl toggle")
 
--- Esc once stops speech and clears drawings. Esc twice within 1 s stops all
--- input. The key still goes to the app (non_consuming).
-o.bind("Escape", nil, "freefall-omarchy ctl esc", { non_consuming = true })
+-- Esc once stops the speech and clears the drawings; while the agent acts,
+-- it also stops the task (your input wins). Esc twice within 1 s stops all
+-- work and releases held keys and buttons. ignore_mods: Esc works with any
+-- modifier held, also when the agent holds Shift or Ctrl. non_consuming: the
+-- key still goes to the app, and Omarchy's own Escape binds (SUPER + ESCAPE)
+-- still work.
+o.bind("Escape", nil, "freefall-omarchy ctl esc", { ignore_mods = true, non_consuming = true })
