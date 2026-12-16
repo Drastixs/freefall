@@ -45,6 +45,31 @@ NO_RUNTIME = (
     "With Python 3.12 or 3.13, run in the Freefall folder: .venv/bin/python -m pip install -e '.[local-stt]'"
 )
 
+# The brain environment omarchy/install.sh makes (fixed paths, as in the
+# installer and the systemd unit). There the fix is the installer, not pip.
+OMARCHY_VENV = Path.home() / ".local/share/freefall/venv"
+OMARCHY_FIX = "Run omarchy/install.sh again in the Freefall folder (without --no-speech)."
+OMARCHY_UNSUPPORTED = f"On-device speech needs Python 3.12 or 3.13. {OMARCHY_FIX}"
+OMARCHY_NO_RUNTIME = f"On-device speech is not part of this brain (the local-stt extra). {OMARCHY_FIX}"
+
+
+def omarchy_install() -> bool:
+    """This brain runs in the environment that omarchy/install.sh made."""
+    try:
+        return Path(sys.prefix).resolve() == OMARCHY_VENV.resolve()
+    except OSError:
+        return False
+
+
+def unsupported_text() -> str:
+    """What to do when this Python cannot run on-device speech."""
+    return OMARCHY_UNSUPPORTED if omarchy_install() else UNSUPPORTED
+
+
+def no_runtime_text() -> str:
+    """What to do when the local-stt extra is not installed."""
+    return OMARCHY_NO_RUNTIME if omarchy_install() else NO_RUNTIME
+
 
 class LocalSpeechError(RuntimeError):
     """The local model cannot run. The message is for the user."""
@@ -203,11 +228,14 @@ def runtime_available() -> bool:
 
 def problem(spec: str) -> str | None:
     """Why this model cannot run now and what to do about it, or None."""
-    fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
+    if omarchy_install():
+        fix = OMARCHY_FIX
+    else:
+        fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
     if not python_supported():
-        return UNSUPPORTED
+        return unsupported_text()
     if not runtime_available():
-        return NO_RUNTIME
+        return no_runtime_text()
     if not installed(spec):
         return f"The speech model {spec} is not downloaded. {fix}"
     return None

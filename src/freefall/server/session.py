@@ -1151,7 +1151,11 @@ class Session:
                 await self.fresh()
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
-                    raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
+                    raise instant.InstantError(
+                        "No screen frame yet: Freefall needs Screen Recording to act."
+                        if resolve_platform(self.platform) == "macos" and not sys.platform.startswith("linux")
+                        else "No screen frame yet: the Freefall client sent no screen frames, so Freefall cannot act."
+                    )
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()

@@ -208,3 +208,28 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+def test_an_omarchy_install_says_to_run_the_installer_again(monkeypatch, tmp_path):
+    """In the environment omarchy/install.sh made, the fix is the installer,
+    not a pip command in a developer's .venv."""
+    venv = tmp_path / ".local/share/freefall/venv"
+    venv.mkdir(parents=True)
+    monkeypatch.setattr(local_speech, "OMARCHY_VENV", venv)
+    monkeypatch.setattr(local_speech.sys, "prefix", str(venv))
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: False)
+    text = local_speech.problem("parakeet:v3")
+    assert "omarchy/install.sh" in text and "pip" not in text
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    monkeypatch.setattr(local_speech, "installed", lambda spec: False)
+    text = local_speech.problem("parakeet:v3")
+    assert "not downloaded" in text and "omarchy/install.sh" in text and "Settings" not in text
+
+
+def test_a_developer_checkout_keeps_the_pip_command(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_speech, "OMARCHY_VENV", tmp_path / "not-this-one")
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: False)
+    assert local_speech.problem("parakeet:v3") == local_speech.NO_RUNTIME
+    assert "[local-stt]" in local_speech.NO_RUNTIME

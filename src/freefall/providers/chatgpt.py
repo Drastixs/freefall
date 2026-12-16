@@ -771,6 +771,12 @@ class ChatGPTProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
+        # No `truncated` flag and no `timing.max_tokens` here: the app-server
+        # protocol takes no output cap (max_tokens is not sent), and the lines
+        # come as whole tool-call arguments, so no line arrives cut. A tool
+        # call that Codex could not finish is never delivered, and its lines
+        # never run. Codex's outputTokens also count reasoning, so they say
+        # nothing about a cut reply (Brain._reply_cut).
         self.timing = StreamTiming()
         client = await self._client()
         instructions, items = build_input(messages, images)

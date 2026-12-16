@@ -91,6 +91,13 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # The reply stopped at max_tokens (finish_reason "length", stop_reason
+    # "max_tokens", finishReason "MAX_TOKENS"): its last line can be cut.
+    truncated: bool = False
+    # The output cap this call sent (max_tokens, maxOutputTokens), or None
+    # when the provider sends no cap. With no finish reason, output_tokens
+    # at this cap also means the reply was cut (Brain._reply_cut).
+    max_tokens: int | None = None
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

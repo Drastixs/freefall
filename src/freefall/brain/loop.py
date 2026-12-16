@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import sys
 import time
@@ -124,7 +125,7 @@ def sends_keys(cmd: Command) -> bool:
 class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
-    max_tokens: int = 600
+    max_tokens: int = 1500  # Config.max_tokens
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
@@ -386,6 +387,14 @@ class Brain:
         self._answering = False
         self._asked_t = float("inf")
         self._answered_t = float("-inf")
+        # A confirmation (terminal prompt or the client's confirm card) is
+        # open: how many, how many closed so far, and when the last one
+        # closed (session clock). The stale-plan watch ignores the screen
+        # while one is open (on Linux the card is in the captured frames)
+        # and starts from a new base frame after it closes.
+        self._confirms_open = 0
+        self._confirms_closed = 0
+        self._confirm_closed_t: float | None = None
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
@@ -428,6 +437,14 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # Planner replies in a row that the token limit cut with a line lost
+        # (_note_cut): the second one ends the run.
+        self._cut_turns = 0
+        # This run sent an action line (any verdict), and this run answered
+        # (say, answer): a done after an answer and no action has nothing on
+        # screen to verify (_run).
+        self._run_acted = False
+        self._run_answered = False
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -968,10 +985,13 @@ class Brain:
         terminal, and the input monitor sees those keys: while the prompt is
         open they are the answer, not a takeover (`interrupt`)."""
         confirm = self.gate.confirm
-        if confirm is None or self.cfg.app_client:
+        if confirm is None:
             return await self.gate.finalize(cmd, assessed)
 
         async def answered(c: Command, v: Verdict) -> bool:
+            if self.cfg.app_client:
+                with self._confirm_open():
+                    return await confirm(c, v)
             return await self._ask_terminal(confirm, c, v)
 
         self.gate.confirm = answered
@@ -980,9 +1000,25 @@ class Brain:
         finally:
             self.gate.confirm = confirm
 
+    @contextlib.contextmanager
+    def _confirm_open(self):
+        """A confirmation is open while in this block: the stale-plan watch
+        does not look at the screen (`_replan_watch`)."""
+        self._confirms_open += 1
+        try:
+            yield
+        finally:
+            self._confirms_open -= 1
+            self._confirms_closed += 1
+            self._confirm_closed_t = self.clock.now()
+
     async def _ask_terminal(self, confirm, c: Command, v: Verdict) -> bool:
         """One terminal confirmation (the gate's, or `_ask_to_adopt`'s). While
         it is open the keys the user types are the answer, not a takeover."""
+        with self._confirm_open():
+            return await self._ask_terminal_open(confirm, c, v)
+
+    async def _ask_terminal_open(self, confirm, c: Command, v: Verdict) -> bool:
         self._answering = True
         self._asked_t = time.monotonic()
         try:
@@ -1229,9 +1265,11 @@ class Brain:
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
+            self._run_answered = True
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
+            self._run_answered = True
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
@@ -1656,6 +1694,8 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment, plan)
+                if cmd.verb in MUTATING:
+                    self._run_acted = True
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
@@ -1750,7 +1790,18 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif self._reply_cut():
+                    cut = bool(parser.buffer.strip())
+                    parsed, closed = parser.flush_cut()
+                    if cut:
+                        self._note_cut(turn, closed)
+                    else:
+                        # The limit stopped the reply right after a whole
+                        # line: nothing was lost.
+                        self._cut_turns = 0
+                    handle(parsed, self.clock.now(), line_start)
                 else:
+                    self._cut_turns = 0
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
@@ -1804,6 +1855,41 @@ class Brain:
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
 
+    def _reply_cut(self) -> bool:
+        """The planner's last reply stopped at the token limit: the provider
+        said so (finish reason), or it reports as many output tokens as the
+        cap it sent for that call (for a provider that sends no finish
+        reason). A provider that sends no cap (Codex) is never cut here."""
+        timing = getattr(self.provider, "timing", None)
+        if timing is None:
+            return False
+        if getattr(timing, "truncated", False):
+            return True
+        out, cap = getattr(timing, "output_tokens", None), getattr(timing, "max_tokens", None)
+        return isinstance(out, int) and isinstance(cap, int) and cap > 0 and out >= cap
+
+    def _note_cut(self, turn: int, closed: bool) -> None:
+        """The planner's reply stopped at the token limit inside a line. A
+        cut answer (say, answer, done) was kept (LineParser.flush_cut): the
+        model is told to keep answers short. Any other cut line was rejected
+        and did not run: the model is told once to write a shorter reply,
+        and `_run` stops when the next reply is cut too, so the same cut
+        never repeats until the turn limit."""
+        self.print(f"reply cut at the token limit ({self.cfg.max_tokens})" + (": answer kept" if closed else ""))
+        self._log("reply_cut", turn=turn, max_tokens=self.cfg.max_tokens, closed=closed)
+        if closed:
+            self._cut_turns = 0
+            self.feedback.append(
+                "Your last reply reached the output limit, so its last line was cut (an open quote ends with …). "
+                "Keep answers short: a few sentences."
+            )
+            return
+        self._cut_turns += 1
+        self.feedback.append(
+            "Your last reply reached the output limit and its last line was cut, so that line did not run. "
+            "Write a shorter reply: short commands, and a say answer of a few sentences."
+        )
+
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
@@ -1848,16 +1934,35 @@ class Brain:
 
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
-        right after our own action) triggers a `needs_replan` question."""
+        right after our own action) triggers a `needs_replan` question.
+
+        A confirmation is not an unexpected change: on Linux the client's
+        confirm card is in the captured frames, and in the CLI the terminal
+        prompt can be on screen. While one is open the watch does not look,
+        and after it closes the watch starts again from the newest frame,
+        ignoring the frames of the next second (the card closing, the
+        approved line running). An answer to a question asked before or
+        while the user answered is not used: the user saw the screen and
+        said yes, so it never stops the approved line."""
         checked_seq = 0
         base = self.ring.newest()  # what the planner was shown
+        closed = self._confirms_closed
         while True:
             await asyncio.sleep(0.1)
+            if self._confirms_open or closed != self._confirms_closed:
+                if not self._confirms_open:
+                    # The confirmation closed: a new base after it.
+                    closed = self._confirms_closed
+                    base = self.ring.newest()
+                    checked_seq = base.seq if base is not None else checked_seq
+                continue
             f = self.ring.newest()
             if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
                 continue
             if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
                 continue
+            if self._confirm_closed_t is not None and f.t - self._confirm_closed_t < 1.0:
+                continue  # the card (or prompt) closing, the approved line's effect
             checked_seq = f.seq
             if self._small_change(f, base):
                 continue  # a caret, a counter, the pointer: not a stale plan
@@ -1875,6 +1980,11 @@ class Brain:
             answers = await self._decide(
                 [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
             )
+            if self._confirms_open or closed != self._confirms_closed:
+                # A confirmation opened while the decider ran: the user
+                # answers for this screen, not the decider.
+                self._log("replan_ignored", frame_seq=f.seq, why="a confirmation opened while it was asked")
+                continue
             if answers and (answers[0].probability or 0) >= 0.6:
                 self.print(f"needs_replan p={answers[0].probability:.2f}: stopping this turn")
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
@@ -2093,6 +2203,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._run_acted = self._run_answered = False
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2102,10 +2213,7 @@ class Brain:
                 self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult(
-                "error",
-                error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
-            )
+            return RunResult("error", error=no_frames_text(self.cfg.platform))
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
@@ -2207,6 +2315,13 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._cut_turns >= 2:
+                result.status = "error"
+                result.error = (
+                    f"the model's reply was cut at the output limit ({self.cfg.max_tokens} tokens) "
+                    "two times in a row, so the task stopped. Ask for a shorter answer, or raise max_tokens."
+                )
+                break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2221,6 +2336,14 @@ class Brain:
                 # answers with a new request.
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
+                break
+            if self._done_summary is not None and self._run_answered and not self._run_acted:
+                # A question, answered: the run wrote say or answer and sent
+                # no action. Nothing on screen shows an answer, so step_done
+                # cannot confirm it (it said p=0.03 for "What app is open?"
+                # and every turn wrote the same answer again).
+                self._log("done_check", ok=True, reason="answer only: nothing to verify")
+                result.status, result.summary = "done", self._done_summary
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
@@ -2243,9 +2366,16 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
+                if self.cfg.dry_run:
+                    # Dry-run sends nothing, so the screen never shows the
+                    # effect: there is nothing to verify. The run is a
+                    # complete simulation, not a failed task.
+                    self._log("done_check", ok=True, reason="dry-run: nothing to verify")
+                    result.status, result.summary = "done", summary
+                    break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
-                if self.cfg.verify_done and not self.cfg.dry_run and p is None:
+                if self.cfg.verify_done and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but step_done returned no verdict"
@@ -2253,16 +2383,16 @@ class Brain:
                 if p is not None and p < self.cfg.done_threshold:
                     # Verification already waited for the screen. Count this
                     # attempt before a retry, including a skipped last turn.
-                    if not self.cfg.dry_run and self._after_repeat(changes0, result):
+                    if self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    if turn < self.cfg.max_turns:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
                         )
                         self._done_summary = None
                         continue
-                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
+                    why = "no turns left"
                     result.status = "unverified"
                     result.summary = summary
                     result.error = (
@@ -2298,6 +2428,26 @@ class Brain:
             error=result.error,
         )
         return result
+
+
+def no_frames_text(platform: str | None) -> str:
+    """Why no screen frame came, in the words of the platform's client."""
+    if platform is None:
+        # The brain's own OS (resolve_platform says macOS for Linux too).
+        name = "linux" if sys.platform.startswith("linux") else resolve_platform(None)
+    else:
+        name = platform
+    if name == "macos":
+        return (
+            "no frames captured (Screen Recording permission? The Mac app also holds frames while "
+            "Accessibility is off or a focused password field cannot be hidden)"
+        )
+    if name == "linux":
+        return (
+            "no frames captured (the Freefall daemon sent no screen frames: check that it runs, with "
+            "systemctl --user status freefall-omarchy, and that screen capture works)"
+        )
+    return "no frames captured (the Freefall client sent no screen frames: check that screen capture works)"
 
 
 def timing_table(timings: list[ActionTiming]) -> str:

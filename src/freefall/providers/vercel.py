@@ -96,7 +96,7 @@ class VercelProvider(OpenAICompatibleProvider):
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError("no base URL for vercel")
-        self.timing = StreamTiming()
+        self.timing = StreamTiming(max_tokens=max_tokens)
         calls: dict[int, dict[str, str]] = {}  # index -> {"name", "arguments"}
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
