@@ -74,7 +74,7 @@ if [ ! -x "$DATA/venv/bin/python" ] || ! "$DATA/venv/bin/python" -c "import sys;
 fi
 # The speech packages (local-stt) are always installed: --no-speech skips
 # only the model download.
-uv pip install --quiet --python "$DATA/venv/bin/python" --reinstall-package freefall "$ROOT[local-stt]"
+uv pip install --quiet --python "$DATA/venv/bin/python" --reinstall-package freefall "${ROOT}[local-stt]"
 
 # --- 4. The speech model -----------------------------------------------------
 if [ "$speech" = 1 ]; then
@@ -92,9 +92,19 @@ if [ -d "$plugin_src" ]; then
   cp -r "$plugin_src" "$plugin_dst.new"
   rm -rf "$plugin_dst"
   mv "$plugin_dst.new" "$plugin_dst"
-  # The shell must see the new folder before it can enable the plugin.
-  omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
-  omarchy plugin enable freefall >/dev/null 2>&1 || say "Enable the plugin in Omarchy's menu: Setup > Plugins > Freefall"
+  # The shell must see the new folder before it can enable the plugin. A
+  # busy shell (for example just after a reload) can refuse both, so try
+  # again for up to 20 s.
+  enabled=0
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+    if omarchy plugin enable freefall >/dev/null 2>&1; then
+      enabled=1
+      break
+    fi
+    sleep 2
+  done
+  [ "$enabled" = 1 ] || say "Enable the plugin in Omarchy's menu: Setup > Plugins > Freefall"
 else
   say "No shell plugin in this checkout (omarchy/plugin/freefall). Skipped."
 fi
