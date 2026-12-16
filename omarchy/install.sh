@@ -15,9 +15,10 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-BIN_DIR=${XDG_BIN_HOME:-$HOME/.local/bin}
-DATA=${XDG_DATA_HOME:-$HOME/.local/share}/freefall
-CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}
+# Fixed paths, as Omarchy and the systemd unit use (not XDG variables).
+BIN_DIR=$HOME/.local/bin
+DATA=$HOME/.local/share/freefall
+CONFIG=$HOME/.config
 PYTHON_VERSION=3.13
 binary="" speech=1 start=1
 
@@ -89,6 +90,8 @@ if [ -d "$plugin_src" ]; then
   cp -r "$plugin_src" "$plugin_dst.new"
   rm -rf "$plugin_dst"
   mv "$plugin_dst.new" "$plugin_dst"
+  # The shell must see the new folder before it can enable the plugin.
+  omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
   omarchy plugin enable freefall >/dev/null 2>&1 || say "Enable the plugin in Omarchy's menu: Setup > Plugins > Freefall"
 else
   say "No shell plugin in this checkout (omarchy/plugin/freefall). Skipped."
@@ -101,7 +104,9 @@ install -m 0644 "$ROOT/omarchy/hypr/freefall.lua" "$CONFIG/hypr/freefall.lua"
 main="$CONFIG/hypr/hyprland.lua"
 line='require("hypr.freefall") -- Freefall key binds (omarchy/uninstall.sh removes this line)'
 if [ -f "$main" ] && ! grep -q 'require("hypr.freefall")' "$main"; then
-  printf '\n%s\n' "$line" >>"$main"
+  # A new line first only when the file does not end with one.
+  [ -z "$(tail -c1 "$main")" ] || echo >>"$main"
+  printf '%s\n' "$line" >>"$main"
 fi
 
 say "Adding the systemd user unit"

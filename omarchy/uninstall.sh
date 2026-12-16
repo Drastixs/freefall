@@ -7,10 +7,11 @@
 # keys in the keyring. Packages installed with pacman stay.
 set -euo pipefail
 
-BIN_DIR=${XDG_BIN_HOME:-$HOME/.local/bin}
-DATA=${XDG_DATA_HOME:-$HOME/.local/share}/freefall
-CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}
-STATE=${XDG_STATE_HOME:-$HOME/.local/state}/freefall
+# Fixed paths, as Omarchy and the systemd unit use (not XDG variables).
+BIN_DIR=$HOME/.local/bin
+DATA=$HOME/.local/share/freefall
+CONFIG=$HOME/.config
+STATE=$HOME/.local/state/freefall
 all=0
 [ "${1:-}" = "--all" ] && all=1
 
@@ -19,7 +20,8 @@ rm -f "$CONFIG/systemd/user/freefall-omarchy.service"
 systemctl --user daemon-reload 2>/dev/null || true
 
 if [ -f "$CONFIG/hypr/hyprland.lua" ]; then
-  sed -i '/require("hypr.freefall")/d' "$CONFIG/hypr/hyprland.lua"
+  # --follow-symlinks: a hyprland.lua kept in a dotfiles repo stays a link.
+  sed -i --follow-symlinks '/^require("hypr\.freefall")/d' "$CONFIG/hypr/hyprland.lua"
 fi
 rm -f "$CONFIG/hypr/freefall.lua"
 hyprctl reload >/dev/null 2>&1 || true
