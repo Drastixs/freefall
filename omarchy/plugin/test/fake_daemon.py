@@ -68,10 +68,10 @@ def sample_history(now):
         started = now - ago
         steps = []
         for j in range(nsteps):
-            ok = not (state == "failed" and j == nsteps - 1)
             steps.append({"text": ["Clicked Files", "Typed downloads", "Pressed Return", "Clicked Rename",
                                    "Typed invoice.png", "Scrolled down", "Clicked Send"][j % 7],
-                          "glyph": "click", "ok": ok, "ms": 80 + 40 * j})
+                          "glyph": "click", "ok": not (state == "failed" and j == nsteps - 1),
+                          "ms": 80 + 40 * j})
         items.append({"id": "h%d" % (i + 1), "title": title, "mode": mode, "state": state,
                       "started": started, "ended": started + dur, "steps": steps,
                       "notes": "Stopped by you." if state == "stopped" else ""})
@@ -213,6 +213,7 @@ class Daemon:
         try:
             client.writer.write((json.dumps(msg) + "\n").encode())
         except (ConnectionError, RuntimeError):
+            # The client went away; handle() removes it.
             pass
 
     def emit(self, msg):
@@ -253,6 +254,7 @@ class Daemon:
                 self.log("in", msg)
                 await self.on_message(c, msg)
         except (ConnectionError, asyncio.IncompleteReadError):
+            # The client went away.
             pass
         finally:
             if c in self.clients:
@@ -261,6 +263,7 @@ class Daemon:
             try:
                 writer.close()
             except Exception:
+                # Already closed.
                 pass
 
     def result(self, c, msg, ok=True, error=""):
@@ -674,6 +677,7 @@ class Daemon:
             try:
                 c.writer.close()
             except Exception:
+                # Already closed.
                 pass
 
     # ---- control ------------------------------------------------------------
@@ -773,6 +777,7 @@ def wait_log(path, match, timeout, since):
                         print(line.strip())
                         return True
         except FileNotFoundError:
+            # The log is not there yet; try again.
             pass
         time.sleep(0.2)
     return False
@@ -804,6 +809,7 @@ def main():
         try:
             asyncio.run(Daemon(a).run())
         except KeyboardInterrupt:
+            # Ctrl+C stops the daemon.
             pass
     elif a.cmd == "play":
         sys.exit(0 if control(a.socket, "play " + " ".join([a.name] + a.args)) else 1)
