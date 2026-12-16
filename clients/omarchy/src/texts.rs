@@ -17,17 +17,30 @@ pub const NO_SPEECH_MODEL: &str = "The on-device speech model is not downloaded.
 /// The brain writes some texts for the Mac app or for a developer checkout
 /// (a pip command, "Screen Recording permission"). On Omarchy, give the
 /// Omarchy words and the short line for them.
+/// Only the brain's own phrases match, so a provider error that only uses
+/// the same words keeps its text. The original goes to the journal.
 pub fn for_omarchy(message: &str) -> Option<(&'static str, &'static str)> {
     let lower = message.to_lowercase();
-    if lower.contains("screen recording") {
+    let found = if lower.contains("(screen recording permission?")
+        || lower.contains("freefall needs screen recording to act")
+    {
         Some(("No screen frames", NO_FRAMES))
-    } else if lower.contains("local-stt") || lower.contains("on-device speech needs python") {
+    } else if lower.contains("on-device speech needs python")
+        || lower.contains("on-device speech is not part of this brain")
+    {
         Some(("Speech is not installed", NO_SPEECH_RUNTIME))
-    } else if lower.contains("speech-model install") {
+    } else if lower.contains("run: freefall speech-model install") {
         Some(("Speech model not downloaded", NO_SPEECH_MODEL))
     } else {
         None
+    };
+    if found.is_some() {
+        eprintln!(
+            "freefall-omarchy: brain error shown with Omarchy words: {}",
+            message.trim()
+        );
     }
+    found
 }
 
 /// One line within `LIMIT` characters: whole words, then "…".
@@ -240,6 +253,9 @@ mod tests {
         for t in [NO_FRAMES, NO_SPEECH_RUNTIME, NO_SPEECH_MODEL] {
             assert!(!t.contains("pip") && !t.contains("Mac"));
         }
+        // A provider error that only uses the same words keeps its own text.
+        let echo = "HTTP 400: cannot start a screen recording of the local-stt page";
+        assert_eq!(for_omarchy(echo), None);
     }
 
     #[test]

@@ -354,7 +354,7 @@ Item {
             font.pixelSize: Style.font.caption
             text: 'o.bind_hold("SUPER + ALT + A", "Freefall: start talking", "freefall-omarchy ctl talk on", "Freefall: stop talking and send", "freefall-omarchy ctl talk off")\n'
               + 'o.bind("SUPER + CTRL + SHIFT + F", "Freefall: command box", "freefall-omarchy ctl toggle")\n'
-              + 'o.bind("Escape", nil, "freefall-omarchy ctl esc", { non_consuming = true })'
+              + 'o.bind("Escape", nil, "freefall-omarchy ctl esc", { ignore_mods = true, non_consuming = true })'
           }
         }
         Button {
