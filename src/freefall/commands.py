@@ -111,6 +111,7 @@ STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 # Lines that only show text to the user: a reply cut inside their quote is
 # closed and kept (LineParser.flush_cut).
 CUT_TEXT_VERBS = {"say", "done", "answer", "el_answer"}
+CUT_REASON = "cut at the token limit"
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
@@ -667,25 +668,31 @@ class LineParser:
         return self._line(line) if line.strip() else []
 
     def flush_cut(self) -> tuple[list[Parsed], bool]:
-        """`flush` for a reply the model's token limit cut. A last line that
-        only shows text (say, answer, done) and stops inside its quote is
-        closed with "…" and kept: the user sees the part that came. Any other
-        cut line is rejected as before; a cut `type` never types half its
-        text. Returns the lines and True when a cut line was closed."""
+        """`flush` for a reply the model's token limit cut. The last line
+        (the buffer) can be cut anywhere, also where it still parses:
+        `click 120 4` for `click 120 450`, `press cmd` for `press cmd+s`,
+        `type hello wor`. So only a line that shows text (say, answer, done)
+        is kept: as it came, or closed with "…" when it stops inside its
+        quote, so the user sees the part that came. Every other cut line is
+        rejected and never runs. Returns the lines and True when the cut
+        line was kept. With an empty buffer nothing was cut: as `flush`."""
         line, count0 = self.buffer, self.count
+        if not line.strip():
+            return self.flush(), False
         out = self.flush()
-        if not (len(out) == 1 and isinstance(out[0], Rejected) and out[0].reason == "unterminated quoted string"):
-            return out, False
-        quote = next((ch for ch in line if ch in "\"'"), '"')
-        body = line.rstrip()
-        if (len(body) - len(body.rstrip("\\"))) % 2:
-            body = body[:-1]  # a cut escape
-        count, self.count = self.count, count0
-        fixed = self._line(f"{body}…{quote}")
-        if len(fixed) == 1 and isinstance(fixed[0], Command) and fixed[0].verb in CUT_TEXT_VERBS:
-            return fixed, True
-        self.count = count
-        return out, False
+        if len(out) == 1 and isinstance(out[0], Command) and out[0].verb in CUT_TEXT_VERBS:
+            return out, True
+        if len(out) == 1 and isinstance(out[0], Rejected) and out[0].reason == "unterminated quoted string":
+            quote = next((ch for ch in line if ch in "\"'"), '"')
+            body = line.rstrip()
+            if (len(body) - len(body.rstrip("\\"))) % 2:
+                body = body[:-1]  # a cut escape
+            self.count = count0
+            fixed = self._line(f"{body}…{quote}")
+            if len(fixed) == 1 and isinstance(fixed[0], Command) and fixed[0].verb in CUT_TEXT_VERBS:
+                return fixed, True
+        self.count = count0 + 1  # one line, rejected
+        return [Rejected(line.strip(), CUT_REASON, index=count0)], False
 
     def _line(self, line: str) -> list[Parsed]:
         stripped = line.strip()

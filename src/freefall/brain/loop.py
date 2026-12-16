@@ -1781,9 +1781,15 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
-                elif getattr(getattr(self.provider, "timing", None), "truncated", False):
+                elif self._reply_cut():
+                    cut = bool(parser.buffer.strip())
                     parsed, closed = parser.flush_cut()
-                    self._note_cut(turn, closed)
+                    if cut:
+                        self._note_cut(turn, closed)
+                    else:
+                        # The limit stopped the reply right after a whole
+                        # line: nothing was lost.
+                        self._cut_turns = 0
                     handle(parsed, self.clock.now(), line_start)
                 else:
                     self._cut_turns = 0
@@ -1840,18 +1846,32 @@ class Brain:
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
 
+    def _reply_cut(self) -> bool:
+        """The planner's last reply stopped at the token limit: the provider
+        said so (finish reason), or it reports as many output tokens as the
+        cap it sent for that call (for a provider that sends no finish
+        reason). A provider that sends no cap (Codex) is never cut here."""
+        timing = getattr(self.provider, "timing", None)
+        if timing is None:
+            return False
+        if getattr(timing, "truncated", False):
+            return True
+        out, cap = getattr(timing, "output_tokens", None), getattr(timing, "max_tokens", None)
+        return isinstance(out, int) and isinstance(cap, int) and cap > 0 and out >= cap
+
     def _note_cut(self, turn: int, closed: bool) -> None:
-        """The planner's reply stopped at the token limit. A cut answer was
-        closed and kept (LineParser.flush_cut): the model is told to keep
-        answers short. Anything else cut is lost: the model is told once to
-        write a shorter reply, and `_run` stops when the next reply is cut
-        too, so the same cut never repeats until the turn limit."""
+        """The planner's reply stopped at the token limit inside a line. A
+        cut answer (say, answer, done) was kept (LineParser.flush_cut): the
+        model is told to keep answers short. Any other cut line was rejected
+        and did not run: the model is told once to write a shorter reply,
+        and `_run` stops when the next reply is cut too, so the same cut
+        never repeats until the turn limit."""
         self.print(f"reply cut at the token limit ({self.cfg.max_tokens})" + (": answer kept" if closed else ""))
         self._log("reply_cut", turn=turn, max_tokens=self.cfg.max_tokens, closed=closed)
         if closed:
             self._cut_turns = 0
             self.feedback.append(
-                "Your last reply reached the output limit, so its answer was cut (it ends with …). "
+                "Your last reply reached the output limit, so its last line was cut (an open quote ends with …). "
                 "Keep answers short: a few sentences."
             )
             return

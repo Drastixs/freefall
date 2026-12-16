@@ -93,7 +93,7 @@ class GeminiProvider:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
-        self.timing = StreamTiming()
+        self.timing = StreamTiming(max_tokens=max_tokens)
         payload = build_payload(messages, images, max_tokens, self.thinking)
         retried = False
         while True:

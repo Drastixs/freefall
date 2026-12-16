@@ -52,7 +52,7 @@ class AnthropicProvider:
     ) -> AsyncIterator[str]:
         if not self._key:
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
-        self.timing = StreamTiming()
+        self.timing = StreamTiming(max_tokens=max_tokens)
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         payload = build_payload(self.model, messages, images, max_tokens)
         async for ev in sse_json(

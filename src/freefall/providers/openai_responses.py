@@ -38,7 +38,7 @@ class OpenAIResponses:
         self.base_url = base_url.rstrip("/")
 
     async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
-        self.timing = StreamTiming()
+        self.timing = StreamTiming(max_tokens=max_tokens)
         body = {
             "model": self.model,
             "input": inputs(messages, images),
@@ -88,6 +88,16 @@ class OpenAIResponses:
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
                         return
+                    elif kind == "response.incomplete" and _cut_by_output_limit(event):
+                        # The reply stopped at max_output_tokens: what came
+                        # is kept, and the brain handles its cut last line
+                        # (Brain._reply_cut, LineParser.flush_cut).
+                        self.timing.truncated = True
+                        self.timing.mark_done()
+                        usage = event["response"].get("usage") or {}
+                        self.timing.input_tokens = usage.get("input_tokens")
+                        self.timing.output_tokens = usage.get("output_tokens")
+                        return
                     elif kind in (
                         "error",
                         "response.failed",
@@ -99,6 +109,13 @@ class OpenAIResponses:
                     kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
                     raise ProviderError(f"{host} sent no stream events (reply type {kind})")
                 raise ProviderError("Responses stream ended prematurely")
+
+
+def _cut_by_output_limit(event: dict) -> bool:
+    """A `response.incomplete` event because of max_output_tokens."""
+    response = event.get("response")
+    details = response.get("incomplete_details") if isinstance(response, dict) else None
+    return isinstance(details, dict) and details.get("reason") == "max_output_tokens"
 
 
 def _event_reason(event: dict) -> str:

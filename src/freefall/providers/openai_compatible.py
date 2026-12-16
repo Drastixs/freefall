@@ -93,7 +93,7 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
-        self.timing = StreamTiming()
+        self.timing = StreamTiming(max_tokens=max_tokens)
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
