@@ -1,0 +1,6 @@
+#!/bin/bash
+# Stop the VM. With --reset, also delete its disk overlay (the guest's writes).
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+docker exec "$FF_VM_CONTAINER" sh -c 'kill $(cat /vm/qemu.pid) 2>/dev/null; rm -f /vm/qemu.pid' || true
+[[ ${1:-} == --reset ]] && docker exec "$FF_VM_CONTAINER" rm -f /vm/run.qcow2 || true

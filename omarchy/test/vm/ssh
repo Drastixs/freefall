@@ -1,0 +1,4 @@
+#!/bin/bash
+# Plain SSH into the VM as omarchy. With no command, an interactive shell.
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+ff_ssh "$@"

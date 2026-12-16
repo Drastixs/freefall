@@ -1,0 +1,19 @@
+#!/bin/bash
+# Type on the VM's virtual keyboard, as a person would (QEMU send-key).
+#   keys type TEXT        letters, digits and space only
+#   keys key ctrl alt t   one chord
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+cmd=$1; shift
+case $cmd in
+  type)
+    s=$*
+    for ((i = 0; i < ${#s}; i++)); do
+      c=${s:i:1}; [[ $c == " " ]] && c=spc
+      echo "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"$c\"}]}}"
+    done | ff_qmp >/dev/null ;;
+  key)
+    k=""; for a in "$@"; do k+="{\"type\":\"qcode\",\"data\":\"$a\"},"; done
+    echo "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[${k%,}]}}" | ff_qmp >/dev/null ;;
+  *) echo "usage: keys type TEXT | keys key KEY..." >&2; exit 2 ;;
+esac

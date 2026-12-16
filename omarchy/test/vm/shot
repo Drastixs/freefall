@@ -1,0 +1,6 @@
+#!/bin/bash
+# Save a screenshot of the VM desktop (grim, in the session) to FILE.
+#   omarchy/test/vm/shot out.png
+set -euo pipefail
+here=$(dirname -- "${BASH_SOURCE[0]}")
+"$here/run" 'grim -t png -' > "${1:?usage: shot FILE.png}"
