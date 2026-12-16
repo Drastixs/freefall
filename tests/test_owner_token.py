@@ -5,7 +5,6 @@ connect, the Rust clients, a remote client) can only make them stricter."""
 
 import asyncio
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -78,16 +77,13 @@ def test_the_brain_proves_the_owner_token_only_to_the_app():
 def test_mcp_control_still_reaches_the_apps_session(monkeypatch):
     """MCP reaches the app's brain over the owner-only control channel, not a
     WebSocket session, so closing every other session leaves it working."""
-    from freefall import mcp, server
+    from freefall import mcp
 
     async def run():
         hub = Hub(Config(provider="fake", decider="fake"), owner_token=APP_OWNER_TOKEN)
         with socket_dir() as tmp:
             path = Path(tmp) / "control"
-            if sys.platform == "win32":
-                control = await server._start_windows_control(hub, path)
-            else:
-                control = await asyncio.start_unix_server(hub.control, str(path))
+            control = await asyncio.start_unix_server(hub.control, str(path))
             monkeypatch.setattr(mcp, "socket_path", lambda _port: path)
             async with control, ws_connection(hub.websocket, tmp + "/ws") as app:
                 await app.send(json.dumps({"type": "session.create", "data": {"modes": ["dry-run"], **owner_fields()}}))

@@ -13,7 +13,6 @@ import time
 
 import pytest
 
-from freefall.act import windows
 from freefall.brain import loop
 from freefall.brain.loop import RETURN_KEYCODES
 from freefall.commands import parse_line
@@ -134,7 +133,7 @@ def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03
 # The Return keys the input monitor reports on each OS: Return and keypad
 # Enter (kVK_Return, kVK_ANSI_KeypadEnter) on a Mac, VK_RETURN (both Enter
 # keys) on Windows, which brain/loop.py's RETURN_KEYCODES picks by host.
-RETURN_KEYS = {"macos": [36, 76], "windows": [windows.VK_NAMES["return"]]}
+RETURN_KEYS = {"macos": [36, 76], "windows": [0x0D]}  # VK_RETURN
 
 
 def test_the_brain_reads_the_return_keys_of_its_own_os():

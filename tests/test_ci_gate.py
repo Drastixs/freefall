@@ -1,8 +1,7 @@
-"""The CI gate's own checks (scripts/ci/gate.py) and the Windows skip list (tests/conftest.py)."""
+"""The CI gate's own checks (scripts/ci/gate.py)."""
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -119,50 +118,6 @@ def test_conflict_markers_are_found(gate, tmp_path):
 
 def test_the_repo_has_no_conflict_markers(gate):
     assert gate.conflicts() == []
-
-
-def load_script(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "ci" / f"{name}.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def test_release_fills_the_cask_version_and_sha256():
-    fill = load_script("fill_cask").fill
-    cask = 'cask "freefall" do\n  version "0.0.0"\n  sha256 "' + "0" * 64 + '"\nend\n'
-    out = fill(cask, "1.2.3", "ab" * 32)
-    assert '  version "1.2.3"' in out and '  sha256 "' + "ab" * 32 + '"' in out
-    for bad in (("v1.2.3", "ab" * 32), ("1.2.3", "xyz"), ("1.2.3", "AB" * 32)):
-        with pytest.raises(SystemExit):
-            fill(cask, *bad)
-    with pytest.raises(SystemExit):
-        fill(cask.replace('  version "0.0.0"\n', ""), "1.2.3", "ab" * 32)
-
-
-def test_the_real_cask_can_be_filled():
-    cask = ROOT / "packaging" / "homebrew" / "freefall.rb"
-    if not cask.is_file():
-        pytest.skip("no cask in this tree (the public export has none)")
-    out = load_script("fill_cask").fill(cask.read_text(), "1.2.3", "cd" * 32)
-    assert 'version "1.2.3"' in out and "0" * 64 not in out
-
-
-def test_windows_skip_list_names_only_tests_that_exist():
-    """A stale entry would silently skip nothing; a typo would never skip. Both fail here."""
-    conftest = ROOT / "tests" / "conftest.py"
-    spec = importlib.util.spec_from_file_location("tests_conftest", conftest)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    missing = []
-    for node_id, reason in mod.WINDOWS_KNOWN_FAILURES.items():
-        assert reason.strip(), node_id
-        rel, name = node_id.split("::")
-        tree = ast.parse((ROOT / rel).read_text())
-        names = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        if name not in names:
-            missing.append(node_id)
-    assert missing == []
 
 
 @pytest.mark.parametrize("key", ["  a:  # the only job\n", "  a :\n"])

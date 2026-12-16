@@ -4,9 +4,7 @@ import asyncio
 import hmac
 import json
 import os
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -62,45 +60,22 @@ class Bridge:
             await self.local.close()
             self.local = None
 
-    @staticmethod
-    async def _open_windows(path):
-        """(reader, writer, token) for the brain's loopback control port, or
-        None when no brain is running (missing, stale or malformed endpoint)."""
-        try:
-            endpoint = json.loads(Path(path).read_text(encoding="utf-8"))
-            port, token = int(endpoint["port"]), endpoint["token"]
-            if not isinstance(token, str):
-                return None
-            async with asyncio.timeout(5):
-                reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=16 << 20)
-        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
-            return None
-        return reader, writer, token
-
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
         conn = None
-        if sys.platform == "win32":
-            conn = await self._open_windows(path)
-        else:
-            try:
-                reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
-                conn = reader, writer, None
-            except (FileNotFoundError, ConnectionRefusedError):
-                pass
+        try:
+            conn = await asyncio.open_unix_connection(path, limit=16 << 20)
+        except (FileNotFoundError, ConnectionRefusedError):
+            pass
         if conn is not None:
-            reader, writer, token = conn
+            reader, writer = conn
             request = dict(op=op, **args)
-            if token is not None:
-                request["token"] = token
             try:
                 writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
                 response = json.loads(await reader.readline())
             finally:
                 writer.close()
-            if token is not None and response.get("error") == "unauthorized":
-                response = {}  # endpoint file from an older run: use the local session
             if "error" in response:
                 raise ValueError(response["error"])
             if "value" in response:

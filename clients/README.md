@@ -1,24 +1,17 @@
-# Freefall clients for Windows and Linux
+# Freefall clients for Omarchy
 
-Rust workspace: `core` (shared, OS-neutral), `windows`, `linux`. The macOS
-client is the Swift package in `app/` (moving to `clients/macos/`). Layout,
-technology choice and first tasks: `MONOREPO.md`.
+Rust workspace: `protocol` (the wire contract), `core` (shared, OS-neutral),
+`linux` (the Hyprland backends) and `omarchy` (the `freefall-omarchy`
+daemon). Layout: `MONOREPO.md`. Design: `../omarchy/DESIGN.md`.
 
 ```
 make test-clients       # every Rust test, plus end-to-end runs against the real brain with the fake model
-make test-windows       # Windows crate only
-make check-windows      # type-check the real Windows backends from any OS (needs the msvc target in rustup)
 make test-linux         # Linux crate only
-make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
-make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
-make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
 make build-clients      # release binaries
+make build-omarchy      # the freefall-omarchy daemon only
 ```
 
-The Windows client's real backends, its fixture app, end-to-end test and MSI
-packaging: `windows/README.md`.
-
-Every test runs on any OS: the OS seams (`core/src/backend.rs`: capture,
+The OS seams (`core/src/backend.rs`: capture,
 accessibility, input, process identity) have fakes (`core/src/fakes.rs`) that
 never capture the real screen or touch the real pointer or keyboard. The
 end-to-end tests start the brain with the scripted fake model
