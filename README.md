@@ -94,7 +94,7 @@ Set them in the panel settings, or in `~/.config/freefall/omarchy.json`:
 }
 ```
 
-The two endpoints can be on the same server or on different servers. If the decider has no URL or no model, Freefall uses a local decider with no model.
+The two endpoints can be on the same server or on different servers. If the decider has no URL or no model, Freefall uses a local decider with no model. If the planner has no URL or no model, Freefall uses a scripted demo planner and runs in Dry-run only.
 
 Freefall keeps the API keys in your keyring (gnome-keyring), not in a file. To set a key, send it on standard input:
 
