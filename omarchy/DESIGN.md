@@ -69,10 +69,10 @@ sends `hello`, then `state`, `settings` and `recent`.
 | `fly` | `x`, `y`, `preview` (bool), `ripple` (bool) | the Drop flies to a point; `preview` = safety check before the act |
 | `home` | | the Drop flies back to the pointer |
 | `point` | `x`, `y`, `label`, `hold_ms`, optional `box` [x,y,w,h] | guide point |
-| `draw` | `id`, `shape` (`circle` `arrow` `highlight` `box` `label`), `x` `y` `w` `h` or `x1` `y1` `x2` `y2`, `text`, `color`, `ttl_ms` | a drawing |
-| `clear` | optional `ids` | remove drawings |
+| `draw` | `id`, `shape`, geometry (below), optional `text` `color` `width` `k`, `ttl_ms` (0 = keep until `clear`) | a drawing |
+| `clear` | optional `ids`, or optional `x` `y` `w` `h` (remove the drawings in that area); none = all | remove drawings |
 | `say` | `text` | the agent says something (bubble and answer card) |
-| `confirm` | `id`, `summary`, `countdown_s`, optional `x` `y` | ask the user; the UI answers with `confirm` |
+| `confirm` | `id`, `summary`, `countdown_s`, optional `x` `y` | ask the user; the UI answers with `confirm`. No answer when the countdown ends means no; the daemon also says no 1 s after that, and at once when no UI is connected. A UI that connects again gets the open requests again. |
 | `confirm_end` | `id` | the request is gone (answered, timed out, stopped) |
 | `task` | `id`, `state` (`active` `queued` `done` `stopped`), `title`, `notes`, `started` (unix s), `ended` | task card |
 | `step` | `task`, `text`, `glyph`, `ok` (bool), `ms` | one done action in the task timeline |
@@ -82,6 +82,21 @@ sends `hello`, then `state`, `settings` and `recent`.
 | `recent` | `items` [history item] | newest first, up to 200 |
 | `keys` | `names` [env var names that have a stored key] | never the values |
 | `result` | `req`, `ok`, `error` | answer to a UI request that has `req` |
+| `toggle` | | open or close the command box (from `freefall-omarchy ctl toggle`, the SUPER+CTRL+SHIFT+F bind) |
+| `consent` | | a request needs consent first: show the consent step |
+| `hush` | | stop the speech bubble now (talk started, or Esc) |
+
+`draw` geometry, in global points:
+
+| `shape` | Geometry |
+|---|---|
+| `box` `highlight` `ellipse` | `x` `y` `w` `h` |
+| `circle` | `x` `y` `w` `h` (the box around the circle) |
+| `line` `arrow` | `x1` `y1` `x2` `y2`, and `x` `y` `w` `h` around them; `pts` [[x,y]...] when there are more than 2 points |
+| `stroke` `pen` `marker` | `pts` [[x,y]...], and `x` `y` `w` `h` around them |
+| `label` `text` `card` `step` | `x` `y` (the anchor point), or `x` `y` `w` `h` when bound to an element; `step` has `k` (the number) |
+
+A UI draws the shapes it knows and ignores the others.
 
 ### UI to daemon
 
@@ -97,10 +112,16 @@ sends `hello`, then `state`, `settings` and `recent`.
 | `key` | `name`, `value` | store an API key in the keyring (`value` "" deletes) |
 | `connect` | | connect or retry now |
 | `answer` | `action` (`insert` `dismiss`) | answer card buttons |
-| `history` | `action` (`clear` `replay`), `id` | history actions |
+| `history` | `action` (`clear` `replay`), `id` | history actions (replay = run the task again as a dry run, sent to the brain with `replay: true`) |
 | `ptr` | `on` (bool) | the overlay wants (or no longer wants) `ptr` events |
+| `toggle` | | ask every UI to open or close the command box |
 
 Any UI message can carry `req` (string); the daemon answers with `result`.
+The daemon adds `_at` (seconds) to each line when it comes in. "Esc twice
+within 1 s" uses that time, not the time the main loop reads the line.
+
+Typed text and speech that come while the session starts wait for it; Esc
+cancels them.
 
 ### Settings object
 

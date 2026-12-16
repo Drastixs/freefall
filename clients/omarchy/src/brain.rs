@@ -5,6 +5,7 @@
 
 use std::fs::OpenOptions;
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -77,19 +78,17 @@ pub fn specs(s: &Settings) -> (String, String) {
     (planner, decider)
 }
 
+/// What the running brain was started with. A changed key restarts the
+/// brain from the key message itself, so no key is read here.
 pub fn fingerprint(s: &Settings) -> String {
     let (p, d) = specs(s);
-    let keys: Vec<String> = [&s.planner.key_env, &s.decider.key_env, &"OPENAI_API_KEY".to_string()]
-        .iter()
-        .map(|k| format!("{k}={}", keys::lookup(k).map(|v| v.len()).unwrap_or(0)))
-        .collect();
     format!(
         "{p}|{d}|{}|{}|{}|{}|{}",
         s.planner.url,
         s.decider.url,
         s.stt,
         s.stt_language,
-        keys.join(",")
+        python(s).display()
     )
 }
 
@@ -117,6 +116,7 @@ pub fn start(s: &Settings) -> Result<Brain, String> {
     }
     cmd.env("FREEFALL_OWNER_TOKEN", &token)
         .env("FREEFALL_EXIT_WITH_APP", "1")
+        .env("FREEFALL_MODELS_DIR", store::data_dir().join("models"))
         .env("PYTHONUNBUFFERED", "1")
         .env_remove("FREEFALL_PROVIDER")
         .env_remove("FREEFALL_DECIDER");
@@ -145,9 +145,14 @@ pub fn start(s: &Settings) -> Result<Brain, String> {
     }
     let log_file = log_path();
     std::fs::create_dir_all(store::state_dir()).map_err(|e| e.to_string())?;
+    // Keep one old log; the log can hold task text, so only the user reads it.
+    if std::fs::metadata(&log_file).is_ok_and(|m| m.len() > 5 << 20) {
+        let _ = std::fs::rename(&log_file, log_file.with_extension("log.1"));
+    }
     let log = OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(&log_file)
         .map_err(|e| format!("cannot open {}: {e}", log_file.display()))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;

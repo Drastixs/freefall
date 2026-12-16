@@ -7,9 +7,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -33,6 +33,19 @@ impl Ui {
         line.push('\n');
         let mut conns = self.conns.lock().unwrap_or_else(|e| e.into_inner());
         conns.retain_mut(|s| s.write_all(line.as_bytes()).is_ok());
+    }
+}
+
+/// Seconds since the daemon started: one clock for the UI threads and the loop.
+pub fn now() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+impl Ui {
+    /// How many UIs are connected now.
+    pub fn count(&self) -> usize {
+        self.conns.lock().map(|c| c.len()).unwrap_or(0)
     }
 }
 
@@ -77,10 +90,14 @@ pub fn serve(path: &Path, ui: Ui, tx: Sender<Inbound>) -> Result<(), String> {
                     if line.len() > 1 << 20 {
                         break; // nothing the UI sends is this long
                     }
-                    if let Ok(v) = serde_json::from_str::<Value>(&line)
-                        && v.is_object()
-                        && tx.send(Inbound::Msg(v)).is_err()
-                    {
+                    let Ok(mut v) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    let Some(o) = v.as_object_mut() else { continue };
+                    // When the line came in: the loop can be busy, and "Esc
+                    // twice within 1 s" must use the real time.
+                    o.insert("_at".into(), serde_json::json!(now()));
+                    if tx.send(Inbound::Msg(v)).is_err() {
                         break;
                     }
                 }

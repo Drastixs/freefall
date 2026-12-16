@@ -94,7 +94,10 @@ fn spawn(cmd: &mut Command) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
+        .map(|mut child| {
+            // Reap it, so no zombie stays until the daemon exits.
+            std::thread::spawn(move || child.wait());
+        })
         .map_err(|e| e.to_string())
 }
 

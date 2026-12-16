@@ -141,7 +141,13 @@ pub fn step(line: &str, via: &str) -> (String, &'static str) {
         },
     };
     if via == "dry-run" {
-        (format!("Would have: {}", text.to_lowercase()), glyph)
+        // Only the first word changes case: "Opened Files" -> "Would have: opened Files".
+        let mut c = text.chars();
+        let first = c
+            .next()
+            .map(|f| f.to_lowercase().collect::<String>())
+            .unwrap_or_default();
+        (format!("Would have: {first}{}", c.as_str()), glyph)
     } else {
         (text, glyph)
     }
@@ -193,5 +199,6 @@ mod tests {
         assert_eq!(step("open Files", "open").0, "Opened Files");
         assert_eq!(step("say \"Hi there\"", "noop").0, "Said \"Hi there\"");
         assert_eq!(step("done", "noop").0, "Done");
+        assert_eq!(step("open Files", "dry-run").0, "Would have: opened Files");
     }
 }
