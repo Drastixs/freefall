@@ -408,10 +408,8 @@ mod tests {
 
     #[test]
     fn host_parsing() {
-        assert_eq!(
-            host_of("https://u:p@Host.Example:1/v1").as_deref(),
-            Some("host.example")
-        );
+        assert_eq!(host_of("https://u:p@example.com:1/v1").as_deref(), Some("example.com"));
+        assert_eq!(host_of("https://Host.Example:1/v1").as_deref(), Some("host.example"));
         assert_eq!(host_of("http://[::1]:8000/v1").as_deref(), Some("::1"));
         assert_eq!(host_of("nonsense"), None);
     }

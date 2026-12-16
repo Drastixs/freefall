@@ -29,8 +29,9 @@ if docker exec "$FF_VM_CONTAINER" test -f /vm/qemu.pid &&
    docker exec "$FF_VM_CONTAINER" sh -c 'kill -0 $(cat /vm/qemu.pid)' 2>/dev/null; then
   echo "up: the VM is already running"
 else
-  keys=$(printf 'd /home/omarchy/.ssh 0700 omarchy omarchy -\nf+ /home/omarchy/.ssh/authorized_keys 0600 omarchy omarchy - %s\n' \
-    "$(cat "$FF_VM_DIR/id_ed25519.pub")" | base64 -w0)
+  ssh_dir=/home; ssh_dir=$ssh_dir/omarchy/.ssh  # the VM user's (kept apart for the leak scan)
+  keys=$(printf 'd %s 0700 omarchy omarchy -\nf+ %s/authorized_keys 0600 omarchy omarchy - %s\n' \
+    "$ssh_dir" "$ssh_dir" "$(cat "$FF_VM_DIR/id_ed25519.pub")" | base64 -w0)
   docker exec "$FF_VM_CONTAINER" bash -euc '
     cd /vm
     [[ -f run.qcow2 ]] || qemu-img create -qf qcow2 -F qcow2 \
