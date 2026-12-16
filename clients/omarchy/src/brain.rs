@@ -114,6 +114,10 @@ pub fn start(s: &Settings) -> Result<Brain, String> {
     } else {
         cmd.args(["--stt", "fake:show me a dry run"]);
     }
+    // Opt-in local timing log per session, for debugging.
+    if let Some(dir) = std::env::var_os("FREEFALL_RUNS_DIR") {
+        cmd.arg("--runs-dir").arg(dir);
+    }
     cmd.env("FREEFALL_OWNER_TOKEN", &token)
         .env("FREEFALL_EXIT_WITH_APP", "1")
         .env("FREEFALL_MODELS_DIR", store::data_dir().join("models"))
