@@ -1,0 +1,12 @@
+#!/bin/bash
+# Take a screenshot in the VM and copy it here, optionally cropped and
+# enlarged (ImageMagick on this side).
+#   omarchy/plugin/test/look OUTDIR NAME [WxH+X+Y [SCALE%]]
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+out=$1 name=$2 crop=${3:-} scale=${4:-100%}
+"$here/../../test/vm/run" "~/ff-plugin/ffvm shot $name"
+"$here/pull" "$out" "$name"
+if [[ -n $crop ]]; then
+  magick "$out/$name.png" -crop "$crop" +repage -scale "$scale" "$out/$name-crop.png"
+fi

@@ -1,0 +1,8 @@
+#!/bin/bash
+# Copy screenshots from the VM's ~/ff-plugin/shots to a local folder.
+#   omarchy/plugin/test/pull DIR NAME...
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$here/../../test/vm/common.sh"
+out=$1; shift; mkdir -p "$out"
+for n in "$@"; do ff_ssh "cat ~/ff-plugin/shots/$n.png" > "$out/$n.png"; done
