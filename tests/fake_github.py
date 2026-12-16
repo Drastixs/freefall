@@ -1,6 +1,6 @@
 """A fake GitHub releases feed on 127.0.0.1, for update tests only.
 
-Used by tests/test_update.py and app/scripts/e2e_update.sh. Stdlib plus
+Used by tests/test_update.py. Stdlib plus
 `cryptography` (already pinned). Listens on loopback only.
 
     python3 tests/fake_github.py release --dir D --version 0.3.0 --asset macos-arm64=PATH --key KEY.b64 [--team-id X]
