@@ -421,6 +421,7 @@ name = "freefall-omarchy"
 version = "0.2.0"
 dependencies = [
  "freefall-client-core",
+ "freefall-linux",
  "serde",
  "serde_json",
 ]

@@ -13,5 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 freefall-client-core.workspace = true
+freefall-linux.workspace = true
 serde.workspace = true
 serde_json.workspace = true

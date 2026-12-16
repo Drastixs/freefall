@@ -42,8 +42,28 @@ const AUDIO_BUFFER_MAX: usize = 60 * 48_000;
 /// mode) and a source of user input events (takeover).
 pub struct Platform {
     pub name: &'static str,
-    #[allow(clippy::type_complexity)]
-    pub open: fn(Mode, Option<&str>) -> Result<(Backends, Option<TargetBinding>, Option<UserSource>), String>,
+    pub open: fn(Mode, Option<&str>) -> Result<Parts, String>,
+}
+
+/// One session's OS parts.
+pub struct Parts {
+    pub backends: Backends,
+    /// The app instance Private mode is bound to.
+    pub target: Option<TargetBinding>,
+    /// User input the session polls (takeover, stop).
+    pub user: Option<UserSource>,
+    /// The takeover watcher, kept for the session.
+    pub watcher: Option<Box<dyn Watcher>>,
+}
+
+/// The OS side of "the user wants the agent to stop".
+pub trait Watcher {
+    /// One Esc press. False when it was the agent's own Escape.
+    fn esc(&self) -> bool;
+    /// Stop everything now.
+    fn stop(&self);
+    /// Watch the pointer only while the agent is busy.
+    fn set_active(&self, on: bool);
 }
 
 /// User input from the OS (pointer takeover); polled by the session.
@@ -129,6 +149,7 @@ pub struct App {
     client: Option<Client<WsTransport>>,
     starting: Option<Receiver<StartResult>>,
     esc_tx: Option<Sender<UserEvent>>,
+    watcher: Option<Box<dyn Watcher>>,
     book_rx: Receiver<Book>,
     book_tx: Sender<Book>,
     keys_rx: Receiver<KeysDone>,
@@ -175,6 +196,7 @@ impl App {
             client: None,
             starting: None,
             esc_tx: None,
+            watcher: None,
             book_rx,
             book_tx,
             keys_rx,
@@ -245,6 +267,9 @@ impl App {
         self.expire_confirms();
         // 5. Frames while something happens, the pointer, client.state.
         let busy = self.status.busy || self.talking;
+        if let Some(w) = &self.watcher {
+            w.set_active(self.status.busy);
+        }
         if busy && self.last_frame.elapsed() >= Duration::from_secs(1) {
             self.capture();
         }
@@ -500,6 +525,7 @@ impl App {
         self.client = None;
         self.starting = None;
         self.esc_tx = None;
+        self.watcher = None;
         self.drop_waiting();
         self.status = Status {
             conn: "off",
@@ -582,7 +608,8 @@ impl App {
         let mode: Mode = serde_json::from_value(json!(mode_s)).map_err(|e| e.to_string())?;
         let private = (self.settings.capture_mode == "app" && !self.settings.private_app.is_empty())
             .then(|| self.settings.private_app.clone());
-        let (backends, target, user_source) = (self.platform.open)(mode, private.as_deref())?;
+        let parts = (self.platform.open)(mode, private.as_deref())?;
+        let (backends, target, user_source) = (parts.backends, parts.target, parts.user);
         let mut cfg = ClientConfig::new(CLIENT_NAME);
         cfg.mode = mode;
         cfg.drive_consent = self.settings.drive_consent;
@@ -627,6 +654,7 @@ impl App {
         })?;
         self.client = Some(client);
         self.esc_tx = Some(esc_tx);
+        self.watcher = parts.watcher;
         self.status.conn = "ready";
         if self.reconnect.take().is_some() {
             self.notice("Back online", texts::RECONNECTED, "info");
@@ -710,6 +738,7 @@ impl App {
         let was_busy = self.status.busy || self.talking;
         self.client = None;
         self.esc_tx = None;
+        self.watcher = None;
         self.drop_confirms();
         self.drop_waiting();
         self.status.busy = false;
@@ -840,15 +869,11 @@ impl App {
     fn on_data(&mut self, kind: &str, data: &Value) {
         let mapping = self.client.as_ref().and_then(|c| c.last_mapping());
         match kind {
-            "computer.safety.started" => {
-                if let (Some(m), Some(x), Some(y)) =
-                    (mapping, data["target"]["x"].as_f64(), data["target"]["y"].as_f64())
-                    && let Ok((gx, gy)) = m.to_global(x as i64, y as i64)
-                {
-                    self.ui
-                        .send(&json!({"t": "fly", "x": gx, "y": gy, "preview": true, "ripple": false}));
-                }
-            }
+            // No preview flight on computer.safety.started: on Hyprland the
+            // overlay is in the frames, so the Drop jumping to the target
+            // before the act reads to the brain as an unexpected screen
+            // change, and the decider stops the plan ("needs replan"). The
+            // Drop flies when the act is sent (Note::Act).
             "computer.safety.finished" => {
                 if data["outcome"] == "block" && data["withdrawn"] != true {
                     let reason = data["reason"].as_str().unwrap_or("Blocked for safety");
@@ -1074,6 +1099,12 @@ impl App {
     }
 
     fn send_esc(&self, t: f64) {
+        // With a watcher, Esc goes through it: it knows the agent's own
+        // Escape (drive mode types it, and the bind sees it too).
+        if let Some(w) = &self.watcher {
+            w.esc();
+            return;
+        }
         if let Some(tx) = &self.esc_tx {
             let _ = tx.send(UserEvent {
                 kind: UserEventKind::KeyDown { escape: true },
@@ -1102,7 +1133,10 @@ impl App {
     }
 
     fn stop(&mut self, at: f64) {
-        if self.esc_tx.is_some() {
+        if let Some(w) = &self.watcher {
+            w.stop();
+            self.pump();
+        } else if self.esc_tx.is_some() {
             self.send_esc(at);
             self.send_esc(at + 0.05);
             self.pump();
@@ -1120,6 +1154,7 @@ impl App {
         self.drain_book();
         self.drop_confirms();
         self.esc_tx = None;
+        self.watcher = None;
         self.drop_waiting();
         self.finish_task("stopped");
         self.status.busy = false;
