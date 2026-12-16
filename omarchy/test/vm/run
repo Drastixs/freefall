@@ -1,0 +1,7 @@
+#!/bin/bash
+# Run a shell command in the VM's desktop session, as the logged-in user, with
+# the session's environment (WAYLAND_DISPLAY, HYPRLAND_INSTANCE_SIGNATURE, ...).
+#   omarchy/test/vm/run 'hyprctl clients'
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+ff_ssh "systemd-run --user --quiet --collect --wait --pipe bash -lc $(printf %q "$*")"
