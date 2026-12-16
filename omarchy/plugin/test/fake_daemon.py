@@ -134,7 +134,7 @@ class Daemon:
         self.settings = default_settings()
         self.keys = set(["OPENAI_COMPATIBLE_API_KEY"])
         self.history = sample_history(time.time())
-        self.state = {"conn": args.conn, "mode": self.settings["mode"], "buddy": "idle", "label": "",
+        self.state = {"conn": args.conn, "mode": self.effective_mode(), "buddy": "idle", "label": "",
                       "detail": "", "sending": self.sending_text(), "busy": False, "mic": False}
         self.hypr = Hypr()
         self.job = None
@@ -152,6 +152,55 @@ class Daemon:
             msg = dict(msg, value="<%d chars>" % len(str(msg.get("value") or "")))
         if self.logf:
             self.logf.write(json.dumps({"time": round(time.time(), 3), "dir": direction, "msg": msg}) + "\n")
+
+    # The extra fields the real daemon adds (clients/omarchy/src/app.rs
+    # send_settings and store.rs): recipients, consented, effectiveMode, demo.
+    def recipients(self):
+        hosts = set()
+        for k in ("planner", "decider"):
+            url = self.settings[k].get("url") or ""
+            if "//" in url:
+                h = url.split("//", 1)[1].split("/")[0].split("?")[0].rsplit("@", 1)[-1]
+                h = h[1:].split("]")[0] if h.startswith("[") else h.split(":")[0]
+                if h:
+                    hosts.add(h.lower())
+        return sorted(hosts)
+
+    def is_demo(self):
+        p = self.settings["planner"]
+        return not p.get("url") or not p.get("model")
+
+    def effective_mode(self):
+        m = self.settings["mode"]
+        if m == "drive" and not self.settings.get("driveConsent"):
+            return "background"
+        if self.is_demo() and m != "guide":
+            return "dry-run"
+        return m
+
+    def settings_line(self):
+        v = dict(self.settings)
+        v["recipients"] = self.recipients()
+        v["consented"] = all(h in self.settings.get("consent", []) for h in v["recipients"])
+        v["effectiveMode"] = self.effective_mode()
+        v["demo"] = self.is_demo()
+        return {"t": "settings", "settings": v}
+
+    def merge(self, part):
+        """Merge a partial `set` as the daemon does: nested objects per key, unknown keys ignored."""
+        for k, v in part.items():
+            if k not in self.settings:
+                continue
+            if isinstance(self.settings[k], dict) and isinstance(v, dict):
+                for k2, v2 in v.items():
+                    if k2 in self.settings[k]:
+                        self.settings[k][k2] = v2
+            else:
+                self.settings[k] = v
+        for k in ("planner", "decider"):
+            if self.settings[k].get("keyEnv") not in ("OPENAI_COMPATIBLE_API_KEY", "DECIDER_COMPATIBLE_API_KEY", "OPENAI_API_KEY"):
+                return "unknown key name %s" % self.settings[k].get("keyEnv")
+        return ""
 
     def sending_text(self):
         hosts = sorted({(self.settings[k].get("url") or "").split("/")[2] for k in ("planner", "decider")
@@ -175,12 +224,12 @@ class Daemon:
         self.emit(dict({"t": "state"}, **self.state))
 
     def emit_settings(self):
-        self.emit(dict({"t": "settings"}, **self.settings))
+        self.emit(self.settings_line())
 
     def greet(self, c):
         self.send_to(c, {"t": "hello", "version": VERSION, "daemon": DAEMON})
         self.send_to(c, dict({"t": "state"}, **self.state))
-        self.send_to(c, dict({"t": "settings"}, **self.settings))
+        self.send_to(c, self.settings_line())
         self.send_to(c, {"t": "recent", "items": self.history[:200]})
         self.send_to(c, {"t": "keys", "names": sorted(self.keys)})
 
@@ -253,14 +302,17 @@ class Daemon:
                 return
             if m in ("dry-run", "background", "drive", "guide"):
                 self.settings["mode"] = m
-                self.set_state(mode=m)
+                self.set_state(mode=self.effective_mode())
                 self.emit_settings()
         elif t == "settings":
             part = msg.get("set") or {}
-            for k, v in part.items():
-                self.settings[k] = v
-            if "mode" in part:
-                self.set_state(mode=self.settings["mode"])
+            before = json.dumps(self.settings)
+            err = self.merge(part)
+            if err:
+                self.settings = json.loads(before)
+                self.result(c, msg, False, err)
+                return
+            self.state["mode"] = self.effective_mode()
             self.state["sending"] = self.sending_text()
             self.emit_settings()
             self.set_state()
@@ -277,6 +329,7 @@ class Daemon:
             self.start(self.sc_connect())
         elif t == "answer":
             if msg.get("action") == "insert":
+                self.log("event", {"t": "insert", "text": str(msg.get("text", ""))})
                 self.emit({"t": "notice", "short": "Inserted the answer", "full": "Typed the answer into the field you were in.", "level": "info"})
         elif t == "history":
             if msg.get("action") == "clear":
@@ -286,7 +339,7 @@ class Daemon:
                 item = next((h for h in self.history if h["id"] == msg.get("id")), None)
                 if item:
                     self.settings["mode"] = "dry-run"
-                    self.set_state(mode="dry-run")
+                    self.set_state(mode=self.effective_mode())
                     self.emit_settings()
                     self.start(self.sc_full(title=item["title"], listen=False))
                 else:
@@ -532,6 +585,66 @@ class Daemon:
         self.emit({"t": "draw", "id": "arrow1", "shape": "arrow", "x1": x + w * 0.20, "y1": y + h * 0.65, "x2": x + w * 0.42, "y2": y + h * 0.45, "ttl_ms": ttl})
         self.emit({"t": "draw", "id": "label1", "shape": "label", "x": x + w * 0.62, "y": y + h * 0.55, "text": "Click Save here", "color": "green", "ttl_ms": ttl})
 
+    def shape_lines(self, ttl):
+        """One draw line for each shape of DESIGN.md's geometry table, on a 5 x 3 grid."""
+        x, y, w, h = self.screen_points()["geom"]
+        cw, ch = w / 5, (h - 80) / 3
+
+        def cell(i):
+            return x + (i % 5) * cw + 30, y + 60 + (i // 5) * ch + 30
+
+        def wave(cx, cy, n=12, amp=30):
+            return [[cx + k * (cw - 80) / (n - 1), cy + 60 + amp * (1 if k % 2 else -1) * 0.6] for k in range(n)]
+
+        out = []
+        specs = [
+            ("box", {"w": 180, "h": 100, "text": "box"}),
+            ("highlight", {"w": 180, "h": 100, "color": "sky", "text": "highlight"}),
+            ("ellipse", {"w": 200, "h": 110, "color": "yellow", "text": "ellipse"}),
+            ("circle", {"w": 110, "h": 110, "color": "red", "text": "circle"}),
+            ("line", None),
+            ("arrow", None),
+            ("arrow-pts", None),
+            ("stroke", None),
+            ("pen", None),
+            ("marker", None),
+            ("label", {"text": "label"}),
+            ("text", {"text": "text shape", "color": "#1FA971"}),
+            ("card", {"text": "card: a note the agent leaves beside an element, wrapped on two lines."}),
+            ("step", {"k": 3, "text": "step 3"}),
+            ("step-bound", None),
+        ]
+        for i, (name, extra) in enumerate(specs):
+            cx, cy = cell(i)
+            m = {"t": "draw", "id": "s-" + name, "shape": name, "ttl_ms": ttl}
+            if name in ("box", "highlight", "ellipse", "circle", "label", "text", "card", "step"):
+                m.update({"x": cx, "y": cy})
+                m.update(extra)
+            elif name == "line":
+                m.update({"x1": cx, "y1": cy, "x2": cx + 200, "y2": cy + 90, "width": 6, "color": "green", "text": "line w6"})
+            elif name == "arrow":
+                m.update({"x1": cx, "y1": cy + 100, "x2": cx + 200, "y2": cy, "text": "arrow"})
+            elif name == "arrow-pts":
+                m.update({"shape": "arrow", "x1": cx, "y1": cy, "x2": cx + 200, "y2": cy + 40,
+                          "pts": [[cx, cy], [cx + 100, cy + 110], [cx + 200, cy + 40]], "color": "sky"})
+            elif name in ("stroke", "pen", "marker"):
+                m.update({"pts": wave(cx, cy - 40), "color": {"stroke": "red", "pen": "#5E9BFF", "marker": "yellow"}[name]})
+            elif name == "step-bound":
+                m.update({"shape": "step", "x": cx, "y": cy, "w": 160, "h": 60, "k": 5})
+            out.append(m)
+        out.append({"t": "draw", "id": "s-unknown", "shape": "spiral", "x": x + 10, "y": y + 10, "w": 50, "h": 50, "ttl_ms": ttl})
+        return out
+
+    async def sc_shapes(self, ttl=0):
+        """Every shape; ttl 0 keeps them until a clear."""
+        for m in self.shape_lines(int(ttl)):
+            self.emit(m)
+
+    async def sc_clear_area(self):
+        """Clear the first row of the shapes grid by area."""
+        x, y, w, h = self.screen_points()["geom"]
+        self.emit({"t": "clear", "x": x, "y": y + 50, "w": w, "h": (h - 80) / 3})
+
     async def sc_guide(self):
         p = self.screen_points()
         self.set_state(mode="guide", buddy="working", label="Working", detail="Showing you", busy=True)
@@ -580,13 +693,14 @@ class Daemon:
                     self.log("event", {"t": "play", "scenario": name, "args": args})
                     self.start(fn(*args))
             elif cmd == "set":
-                self.settings.update(json.loads(rest))
+                self.merge(json.loads(rest))
                 self.emit_settings()
+                self.set_state(mode=self.effective_mode(), sending=self.sending_text())
             elif cmd == "send":
                 self.emit(json.loads(rest))
             elif cmd == "status":
                 reply = {"ok": True, "clients": len(self.clients), "state": self.state,
-                         "settings": self.settings, "keys": sorted(self.keys),
+                         "settings": self.settings_line()["settings"], "keys": sorted(self.keys),
                          "ptr": any(c.wants_ptr for c in self.clients)}
             else:
                 reply = {"ok": False, "error": "unknown command"}

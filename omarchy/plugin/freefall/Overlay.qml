@@ -8,8 +8,8 @@ import "Model.js" as M
 
 // One click-through layer surface per screen: drawings, the flight trail, the
 // ripple, the Drop, its speech bubble, and the label or confirm pill. The
-// input region holds only the pill's stop button, the confirm pill and the
-// drawings' edges and labels; every other click goes to the window below.
+// input region holds only the pill's stop button and the confirm pill; every
+// other click, also on and inside drawings, goes to the window below.
 PanelWindow {
   id: win
 
@@ -23,8 +23,10 @@ PanelWindow {
   exclusionMode: ExclusionMode.Ignore
   WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.namespace: "freefall-overlay"
-  // Return and Esc answer the confirm pill, as on macOS.
-  WlrLayershell.keyboardFocus: confirmHere ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+  // The confirm pill takes the keyboard only when the user clicks it
+  // (OnDemand): the agent's virtual keyboard and the user's typing keep going
+  // to the app. Esc always goes to the daemon through the global Esc bind.
+  WlrLayershell.keyboardFocus: confirmHere ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
   // Nothing takes input until the content says where.
   mask: Region {}
 
@@ -71,45 +73,27 @@ PanelWindow {
 
   Region { id: stopRegion; x: pill.x + pill.width - 24; y: pill.y + 2; width: content.pillHere ? 22 : 0; height: content.pillHere ? 22 : 0 }
   Region { id: confirmRegion; x: confirmPill.x; y: confirmPill.y; width: content.confirmHere ? confirmPill.width : 0; height: content.confirmHere ? confirmPill.height : 0 }
-  property var drawRegions: []
-  Component { id: regionComp; Region {} }
-
-  Region { id: inputRegion; regions: [stopRegion, confirmRegion].concat(content.drawRegions) }
-
-  function rebuildDrawRegions() {
-    var old = drawRegions
-    var parts = []
-    for (var i = 0; i < drawRepeater.count; i++) {
-      var item = drawRepeater.itemAt(i)
-      if (!item) continue
-      var hits = item.hits
-      for (var j = 0; j < hits.length; j++) {
-        var h = hits[j]
-        if (h.w > 0 && h.h > 0)
-          parts.push(regionComp.createObject(content, { x: Math.round(h.x), y: Math.round(h.y), width: Math.round(h.w), height: Math.round(h.h) }))
-      }
-    }
-    drawRegions = parts
-    for (var k = 0; k < old.length; k++) old[k].destroy()
-  }
+  Region { id: inputRegion; regions: [stopRegion, confirmRegion] }
 
   // ---- Drawings ---------------------------------------------------------------
+  // No input region: a click on or inside a drawing (or at an arrow's tip)
+  // goes to the app below.
 
   Repeater {
-    id: drawRepeater
     model: sv.drawings
     Drawing {
       required property var modelData
       d: modelData
       ox: content.ox
       oy: content.oy
+      sw: content.sw
+      sh: content.sh
       now: content.sv.now
       fontFamily: content.fontFamily
-      onDismissed: function(id) { content.sv.dismissDrawing(id) }
-      onHitsChanged: Qt.callLater(content.rebuildDrawRegions)
+      surface: Util.alpha(Commons.Color.popups.background, 0.96)
+      ink: content.ink
+      hairline: content.hairline
     }
-    onItemAdded: Qt.callLater(content.rebuildDrawRegions)
-    onItemRemoved: Qt.callLater(content.rebuildDrawRegions)
   }
 
   // ---- Trail and ripple -----------------------------------------------------
@@ -323,7 +307,6 @@ PanelWindow {
     readonly property var c: sv.confirm
     readonly property real remaining: c ? sv.confirmRemaining(c, sv.now) : 0
     readonly property int secs: Math.ceil(remaining)
-    readonly property bool hovering: c !== null && c.hoverStart > 0
     visible: content.confirmHere
     height: 34
     radius: 17
@@ -340,17 +323,22 @@ PanelWindow {
     border.color: content.hairline
     border.width: 1
 
+    // Keys reach the pill only after a click on it (the surface is
+    // OnDemand), and Return approves only after that click.
     focus: content.confirmHere
-    Keys.onReturnPressed: content.sv.answerConfirm(true)
-    Keys.onEnterPressed: content.sv.answerConfirm(true)
+    Keys.onReturnPressed: if (c && c.armed) content.sv.answerConfirm(true)
+    Keys.onEnterPressed: if (c && c.armed) content.sv.answerConfirm(true)
     Keys.onEscapePressed: content.sv.answerConfirm(false)
     onVisibleChanged: if (visible) forceActiveFocus()
 
+    // Under the buttons: a click on the pill arms Return.
     MouseArea {
       anchors.fill: parent
-      hoverEnabled: true
-      acceptedButtons: Qt.NoButton
-      onContainsMouseChanged: content.sv.hoverConfirm(containsMouse)
+      onPressed: function(mouse) {
+        content.sv.armConfirm()
+        confirmPill.forceActiveFocus()
+        mouse.accepted = true
+      }
     }
 
     Row {
@@ -364,7 +352,7 @@ PanelWindow {
         width: 22; height: 22
         anchors.verticalCenter: parent.verticalCenter
         property real frac: confirmPill.c ? confirmPill.remaining / confirmPill.c.total : 0
-        property color track: confirmPill.hovering ? Util.alpha(M.palette.hold, 0.2) : Util.alpha(content.ink, 0.12)
+        property color track: Util.alpha(content.ink, 0.12)
         onFracChanged: requestPaint()
         onTrackChanged: requestPaint()
         onPaint: {

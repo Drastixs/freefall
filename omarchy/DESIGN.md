@@ -111,10 +111,11 @@ A UI draws the shapes it knows and ignores the others.
 | `settings` | `set` (partial settings object) | change settings |
 | `key` | `name`, `value` | store an API key in the keyring (`value` "" deletes) |
 | `connect` | | connect or retry now |
-| `answer` | `action` (`insert` `dismiss`) | answer card buttons |
+| `answer` | `action` (`insert` `dismiss`), `text` (for `insert`: the answer text to type) | answer card buttons |
 | `history` | `action` (`clear` `replay`), `id` | history actions (replay = run the task again as a dry run, sent to the brain with `replay: true`) |
 | `ptr` | `on` (bool) | the overlay wants (or no longer wants) `ptr` events |
 | `toggle` | | ask every UI to open or close the command box |
+| `draw_dismissed` | `id` | the user closed a drawing in the UI; the daemon ignores it |
 
 Any UI message can carry `req` (string); the daemon answers with `result`.
 The daemon adds `_at` (seconds) to each line when it comes in. "Esc twice

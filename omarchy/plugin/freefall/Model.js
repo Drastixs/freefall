@@ -295,6 +295,36 @@ function modeLabel(mode) {
   return mode
 }
 
+// ---- Settings -------------------------------------------------------------
+
+// The settings object of a daemon `settings` line: {"t":"settings","settings":{...}}.
+function settingsOf(m) {
+  var s = m && m.settings
+  return s && typeof s === "object" && !Array.isArray(s) ? s : {}
+}
+
+// The mode that runs, as the daemon says it (state.mode, settings.effectiveMode).
+function shownMode(settings, fallback) {
+  var m = settings && settings.effectiveMode
+  return typeof m === "string" && m !== "" ? m : (fallback || "background")
+}
+
+var defaultKeyEnv = { planner: "OPENAI_COMPATIBLE_API_KEY", decider: "DECIDER_COMPATIBLE_API_KEY" }
+
+// A `set` for one endpoint field: the whole planner or decider object, from
+// the current values, with one field changed.
+function endpointPatch(settings, which, key, value) {
+  var e = (settings && settings[which]) || {}
+  var next = {
+    url: String(e.url || ""), model: String(e.model || ""),
+    keyEnv: String(e.keyEnv || defaultKeyEnv[which] || "")
+  }
+  next[key] = value
+  var p = {}
+  p[which] = next
+  return p
+}
+
 // ---- Disclosure -----------------------------------------------------------
 
 function host(url) {
@@ -304,19 +334,22 @@ function host(url) {
 
 function isLoopback(h) {
   if (h === "localhost" || h === "::1") return true
-  var parts = h.split(".")
+  var parts = String(h).split(".")
   return parts.length === 4 && parts[0] === "127"
 }
 
-// The recipients of what is sent, as people read them: host names, or
-// "this computer" for a model that runs here.
+// The daemon's recipients (settings.recipients): the hosts that get the
+// screen, voice and app text. Stored as they are in `consent`.
 function recipients(settings) {
+  var r = settings && settings.recipients
+  return Array.isArray(r) ? r.map(String) : []
+}
+
+// Host names as people read them: "this computer" for a model that runs here.
+function recipientNames(hosts) {
   var out = []
-  var ends = [settings && settings.planner, settings && settings.decider]
-  for (var i = 0; i < ends.length; i++) {
-    var h = host(ends[i] && ends[i].url)
-    if (h === "") continue
-    var name = isLoopback(h) ? "this computer" : h
+  for (var i = 0; i < (hosts || []).length; i++) {
+    var name = isLoopback(String(hosts[i])) ? "this computer" : String(hosts[i])
     if (out.indexOf(name) === -1) out.push(name)
   }
   return out
@@ -329,13 +362,122 @@ function list(names) {
 }
 
 function disclosure(settings) {
-  var r = recipients(settings).filter(function(n) { return n !== "this computer" })
+  var r = recipientNames(recipients(settings)).filter(function(n) { return n !== "this computer" })
   var screen = settings && settings.captureMode === "app" && settings.privateApp
     ? "the windows of " + settings.privateApp : "your screen"
   if (r.length === 0)
     return "Freefall reads " + screen + ", your voice and the text of the app you are using on this computer only, while it is running."
   return "Freefall sends " + screen + ", the text of your request and the text of the app you are using to "
     + list(r) + ", while it is running. Your voice is turned into text on this computer."
+}
+
+// ---- Drawings ---------------------------------------------------------------
+
+var drawShapes = ["box", "highlight", "ellipse", "circle", "line", "arrow", "stroke", "pen", "marker",
+  "label", "text", "card", "step"]
+
+function isRectShape(s) { return s === "box" || s === "highlight" || s === "ellipse" || s === "circle" }
+function isLineShape(s) { return s === "line" || s === "arrow" }
+function isPathShape(s) { return s === "stroke" || s === "pen" || s === "marker" }
+function isTextShape(s) { return s === "label" || s === "text" || s === "card" || s === "step" }
+
+function num(v) { var n = Number(v); return v === null || v === undefined || v === "" || !isFinite(n) ? NaN : n }
+
+function pointsOf(v) {
+  var out = []
+  if (!Array.isArray(v)) return out
+  for (var i = 0; i < v.length; i++) {
+    var p = v[i]
+    if (!Array.isArray(p) || p.length < 2) continue
+    var x = num(p[0]), y = num(p[1])
+    if (!isNaN(x) && !isNaN(y)) out.push([x, y])
+  }
+  return out
+}
+
+function defaultWidth(shape) {
+  if (shape === "marker") return 16
+  if (shape === "arrow" || shape === "stroke" || shape === "pen") return 3.5
+  return 3
+}
+
+// Seconds a drawing lives: ttl_ms 0 = until `clear` (Infinity); none = 6 s.
+function drawLife(ttl) {
+  if (ttl === undefined || ttl === null || ttl === "") return 6
+  var n = Number(ttl)
+  if (!isFinite(n) || n < 0) return 6
+  return n === 0 ? Infinity : n / 1000
+}
+
+// A daemon `draw` line as a drawing, in global points, or null for a shape
+// this UI does not know or a line without geometry. `bx by bw bh` is the
+// area the drawing covers (for `clear` by area and for its canvas).
+function drawing(m, time, seq) {
+  var shape = String(m && m.shape || "")
+  if (drawShapes.indexOf(shape) === -1) return null
+  var d = {
+    id: m.id !== undefined && m.id !== null ? String(m.id) : "d" + seq,
+    shape: shape,
+    x: num(m.x), y: num(m.y), w: Math.max(0, num(m.w) || 0), h: Math.max(0, num(m.h) || 0),
+    pts: [],
+    text: m.text === undefined || m.text === null ? "" : String(m.text),
+    k: m.k === undefined || m.k === null ? "" : String(m.k),
+    color: drawColor(m.color),
+    width: num(m.width) > 0 ? Math.min(64, num(m.width)) : defaultWidth(shape),
+    until: time + drawLife(m.ttl_ms),
+    fade: 0.8
+  }
+  var pts = pointsOf(m.pts)
+  if (isLineShape(shape)) {
+    var x1 = num(m.x1), y1 = num(m.y1), x2 = num(m.x2), y2 = num(m.y2)
+    if (pts.length >= 2) d.pts = pts
+    else if (!isNaN(x1) && !isNaN(y1) && !isNaN(x2) && !isNaN(y2)) d.pts = [[x1, y1], [x2, y2]]
+    else if (!isNaN(d.x) && !isNaN(d.y)) d.pts = [[d.x, d.y], [d.x + d.w, d.y + d.h]]
+    else return null
+  } else if (isPathShape(shape)) {
+    if (pts.length < 1) return null
+    d.pts = pts
+  } else if (isNaN(d.x) || isNaN(d.y)) {
+    return null
+  }
+  if (d.pts.length > 0) {
+    var a = Infinity, b = Infinity, c = -Infinity, e = -Infinity
+    for (var i = 0; i < d.pts.length; i++) {
+      a = Math.min(a, d.pts[i][0]); b = Math.min(b, d.pts[i][1])
+      c = Math.max(c, d.pts[i][0]); e = Math.max(e, d.pts[i][1])
+    }
+    d.bx = a; d.by = b; d.bw = c - a; d.bh = e - b
+  } else {
+    d.bx = d.x; d.by = d.y; d.bw = d.w; d.bh = d.h
+  }
+  return d
+}
+
+// The point a label, text, card or step badge hangs from: its x y, or for
+// one bound to an element (x y w h) the element's top-left corner (step)
+// or the middle of its bottom edge (the rest).
+function textAnchor(d) {
+  if (!(d.w > 0 && d.h > 0)) return { x: d.x, y: d.y }
+  if (d.shape === "step") return { x: d.x, y: d.y }
+  return { x: d.x + d.w / 2, y: d.y + d.h + 8 }
+}
+
+function overlaps(d, x, y, w, h) {
+  var pad = d.width / 2 + 1
+  return d.bx - pad <= x + w && x <= d.bx + d.bw + pad && d.by - pad <= y + h && y <= d.by + d.bh + pad
+}
+
+// The drawings left after a daemon `clear` line: `ids` removes those, `x y
+// w h` removes the drawings that touch that area, nothing removes all.
+function afterClear(drawings, m) {
+  if (m && Array.isArray(m.ids)) {
+    var gone = m.ids.map(String)
+    return drawings.filter(function(d) { return gone.indexOf(d.id) === -1 })
+  }
+  var x = num(m && m.x), y = num(m && m.y), w = num(m && m.w), h = num(m && m.h)
+  if (!isNaN(x) && !isNaN(y) && !isNaN(w) && !isNaN(h))
+    return drawings.filter(function(d) { return !overlaps(d, x, y, w, h) })
+  return []
 }
 
 // ---- Colors for drawings ----------------------------------------------------
@@ -359,6 +501,8 @@ if (typeof module !== "undefined") module.exports = {
   palette: palette, buddy: buddy, fit: fit, pillText: pillText, planFlight: planFlight, pose: pose,
   trail: trail, easeInOutCubic: easeInOutCubic, finished: finished, bubbleVisibleChars: bubbleVisibleChars,
   bubbleOpacity: bubbleOpacity, bubbleExpired: bubbleExpired, elapsed: elapsed, formatDuration: formatDuration,
-  groups: groups, ago: ago, recipients: recipients, disclosure: disclosure, drawColor: drawColor,
-  modeNote: modeNote, host: host, stepLog: stepLog, dayName: dayName
+  groups: groups, ago: ago, recipients: recipients, recipientNames: recipientNames, disclosure: disclosure,
+  drawColor: drawColor, modeNote: modeNote, host: host, stepLog: stepLog, dayName: dayName,
+  settingsOf: settingsOf, shownMode: shownMode, endpointPatch: endpointPatch, drawing: drawing,
+  drawLife: drawLife, afterClear: afterClear, textAnchor: textAnchor
 }

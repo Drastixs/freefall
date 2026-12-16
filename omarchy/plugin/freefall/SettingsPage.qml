@@ -27,14 +27,8 @@ Item {
 
   function set(partial) { if (sv) sv.setSettings(partial) }
   function endpoint(which) { return s[which] || { url: "", model: "", keyEnv: "" } }
-  function withField(which, key, value) {
-    var e = endpoint(which), next = {}
-    for (var k in e) next[k] = e[k]
-    next[key] = value
-    var p = {}
-    p[which] = next
-    return p
-  }
+  // The whole endpoint object from the current values, one field changed.
+  function withField(which, key, value) { return M.endpointPatch(s, which, key, value) }
   function hasKey(name) { return !!sv && sv.keyNames.indexOf(name) !== -1 }
 
   Flickable {
@@ -163,7 +157,7 @@ Item {
         Button {
           text: "Run onboarding again"
           bordered: true
-          onClicked: root.sv.openWindow("onboarding")
+          onClicked: root.sv.openOnboarding(0)
         }
       }
     }
@@ -328,7 +322,7 @@ Item {
             { keys: "Super Alt A (hold)", what: "Talk: hold to speak, let go to send" },
             { keys: "Super Ctrl Shift F", what: "Open the command box" },
             { keys: "Esc", what: "Clear drawings; twice within 1 s stops everything" },
-            { keys: "Return / Esc", what: "Now / Cancel on a confirmation" }
+            { keys: "Return / Esc", what: "Now (after you click the confirmation) / Cancel" }
           ]
           Row {
             required property var modelData
@@ -341,7 +335,7 @@ Item {
       Section {
         width: parent.width
         title: "Hyprland binds"
-        Note { width: parent.width; text: "Add these lines to ~/.config/hypr/bindings.lua. The Esc bind does not take the key from your apps." }
+        Note { width: parent.width; text: "The Freefall installer adds these binds in ~/.config/hypr/freefall.lua. The Esc bind does not take the key from your apps." }
         Rectangle {
           width: parent.width
           height: binds.implicitHeight + Style.space(16)
@@ -358,9 +352,9 @@ Item {
             color: root.ink
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
-            text: 'o.bind_hold("SUPER + ALT + A", "Freefall: talk", { ipc = "freefall.talkStart" }, "Freefall: send", { ipc = "freefall.talkStop" })\n'
-              + 'o.bind("SUPER + CTRL + SHIFT + F", "Freefall command box", { ipc = "freefall.toggle" })\n'
-              + 'o.bind("ESCAPE", "Freefall: Esc", "freefall-omarchy ctl esc", { non_consuming = true })'
+            text: 'o.bind_hold("SUPER + ALT + A", "Freefall: start talking", "freefall-omarchy ctl talk on", "Freefall: stop talking and send", "freefall-omarchy ctl talk off")\n'
+              + 'o.bind("SUPER + CTRL + SHIFT + F", "Freefall: command box", "freefall-omarchy ctl toggle")\n'
+              + 'o.bind("Escape", nil, "freefall-omarchy ctl esc", { non_consuming = true })'
           }
         }
         Button {
@@ -408,7 +402,7 @@ Item {
         Note {
           width: parent.width
           text: Array.isArray(root.s.consent) && root.s.consent.length > 0
-            ? "You agreed to send to: " + M.list(root.s.consent) + "."
+            ? "You agreed to send to: " + M.list(M.recipientNames(root.s.consent)) + "."
             : "You have not agreed to send anything yet. Run onboarding to agree."
         }
       }

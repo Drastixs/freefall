@@ -99,11 +99,90 @@ test("history groups: Today, Yesterday, Earlier, with search", () => {
   same(M.groups(items, "SAID", now).map(x => x.items[0].id), ["c"])
   assert.strictEqual(M.groups(items, "zzz", now).length, 0)
 })
-test("recipients and the disclosure name the endpoint hosts", () => {
-  const s = { planner: { url: "https://ai.example/v1" }, decider: { url: "http://127.0.0.1:8080/v1" } }
-  const r = M.recipients(s)
-  assert.ok(r.indexOf("ai.example") !== -1, JSON.stringify(r))
+// The settings line as the real daemon sends it (clients/omarchy/src/app.rs send_settings).
+const line = {
+  t: "settings",
+  settings: {
+    mode: "drive", driveConsent: false, showBuddy: false,
+    planner: { url: "https://ai.example/v1", model: "m1", keyEnv: "OPENAI_COMPATIBLE_API_KEY" },
+    decider: { url: "http://127.0.0.1:8080/v1", model: "m2", keyEnv: "DECIDER_COMPATIBLE_API_KEY" },
+    consent: ["127.0.0.1", "ai.example"], onboarded: true,
+    recipients: ["127.0.0.1", "ai.example"], consented: true, effectiveMode: "background", demo: false,
+  },
+}
+test("settings: read the nested object, not the top level", () => {
+  const s = M.settingsOf(line)
+  assert.strictEqual(s.showBuddy, false)
+  assert.strictEqual(s.planner.model, "m1")
+  assert.strictEqual(s.t, undefined)
+  same(M.settingsOf({ t: "settings", mode: "guide" }), {})
+})
+test("settings: the shown mode is effectiveMode, not mode", () => {
+  assert.strictEqual(M.shownMode(M.settingsOf(line), "guide"), "background")
+  assert.strictEqual(M.shownMode({}, "guide"), "guide")
+})
+test("settings: an endpoint write is the whole object from the current values", () => {
+  const s = M.settingsOf(line)
+  same(M.endpointPatch(s, "planner", "url", "https://other.example/v1"),
+    { planner: { url: "https://other.example/v1", model: "m1", keyEnv: "OPENAI_COMPATIBLE_API_KEY" } })
+  same(M.endpointPatch({}, "decider", "model", "x"),
+    { decider: { url: "", model: "x", keyEnv: "DECIDER_COMPATIBLE_API_KEY" } })
+})
+test("recipients: exactly the daemon's list; loopback reads 'this computer' only in text", () => {
+  const s = M.settingsOf(line)
+  same(M.recipients(s), ["127.0.0.1", "ai.example"])
+  same(M.recipientNames(M.recipients(s)), ["this computer", "ai.example"])
+  same(M.recipientNames(["localhost", "127.0.0.1", "::1"]), ["this computer"])
+  same(M.recipients({ planner: { url: "https://ai.example/v1" } }), [])
   assert.ok(M.disclosure(s).indexOf("ai.example") !== -1)
+  assert.ok(M.disclosure(s).indexOf("127.0.0.1") === -1)
+  assert.ok(M.disclosure({ recipients: ["127.0.0.1"] }).indexOf("on this computer only") !== -1)
+})
+
+test("draw: ttl_ms 0 keeps the drawing, none is 6 s, others are ms", () => {
+  assert.strictEqual(M.drawing({ shape: "box", x: 1, y: 2, w: 3, h: 4, ttl_ms: 0 }, 100, 1).until, Infinity)
+  assert.strictEqual(M.drawing({ shape: "box", x: 1, y: 2, w: 3, h: 4 }, 100, 1).until, 106)
+  assert.strictEqual(M.drawing({ shape: "box", x: 1, y: 2, w: 3, h: 4, ttl_ms: 1500 }, 100, 1).until, 101.5)
+})
+test("draw: every shape of the geometry table; unknown shapes are left out", () => {
+  const rect = { x: 10, y: 20, w: 30, h: 40 }
+  for (const shape of ["box", "highlight", "ellipse", "circle"]) {
+    const d = M.drawing(Object.assign({ shape }, rect), 0, 1)
+    same([d.bx, d.by, d.bw, d.bh], [10, 20, 30, 40])
+  }
+  const line = M.drawing({ shape: "line", x1: 0, y1: 5, x2: 50, y2: 25, x: 0, y: 5, w: 50, h: 20 }, 0, 1)
+  same(line.pts, [[0, 5], [50, 25]])
+  const arrow = M.drawing({ shape: "arrow", x1: 0, y1: 0, x2: 20, y2: 9, pts: [[0, 0], [10, 30], [20, 9]] }, 0, 1)
+  same(arrow.pts, [[0, 0], [10, 30], [20, 9]])
+  same([arrow.bx, arrow.by, arrow.bw, arrow.bh], [0, 0, 20, 30])
+  for (const shape of ["stroke", "pen", "marker"]) {
+    const d = M.drawing({ shape, pts: [[1, 1], [5, 9], [9, 2]] }, 0, 1)
+    assert.strictEqual(d.pts.length, 3)
+  }
+  assert.strictEqual(M.drawing({ shape: "marker", pts: [[1, 1], [2, 2]] }, 0, 1).width, 16)
+  assert.strictEqual(M.drawing({ shape: "pen", pts: [[1, 1], [2, 2]], width: 7 }, 0, 1).width, 7)
+  for (const shape of ["label", "text", "card"]) {
+    const d = M.drawing({ shape, x: 5, y: 6, text: "Here" }, 0, 1)
+    same([d.x, d.y, d.text], [5, 6, "Here"])
+    same(M.textAnchor(d), { x: 5, y: 6 })
+  }
+  const step = M.drawing({ shape: "step", x: 5, y: 6, k: 2 }, 0, 1)
+  assert.strictEqual(step.k, "2")
+  assert.strictEqual(M.drawing({ shape: "spiral", x: 1, y: 1 }, 0, 1), null)
+  assert.strictEqual(M.drawing({ shape: "stroke" }, 0, 1), null)
+  assert.strictEqual(String(M.drawing({ shape: "box", x: 0, y: 0, w: 1, h: 1, color: "red" }, 0, 1).color), M.palette.cutaway)
+})
+test("clear: ids, an area, or all", () => {
+  const ds = [
+    M.drawing({ id: "a", shape: "box", x: 0, y: 0, w: 100, h: 100 }, 0, 1),
+    M.drawing({ id: "b", shape: "box", x: 500, y: 500, w: 100, h: 100 }, 0, 2),
+    M.drawing({ id: "c", shape: "arrow", x1: 900, y1: 0, x2: 1000, y2: 50 }, 0, 3),
+  ]
+  same(M.afterClear(ds, { t: "clear", ids: ["b"] }).map(d => d.id), ["a", "c"])
+  same(M.afterClear(ds, { t: "clear", x: 450, y: 450, w: 100, h: 100 }).map(d => d.id), ["a", "c"])
+  same(M.afterClear(ds, { t: "clear", x: 950, y: 10, w: 5, h: 5 }).map(d => d.id), ["a", "b"])
+  same(M.afterClear(ds, { t: "clear", x: 2000, y: 2000, w: 5, h: 5 }).map(d => d.id), ["a", "b", "c"])
+  assert.strictEqual(M.afterClear(ds, { t: "clear" }).length, 0)
 })
 test("drawColor maps names and passes colors through", () => {
   assert.strictEqual(String(M.drawColor("#123456")).toLowerCase(), "#123456")

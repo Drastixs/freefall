@@ -56,8 +56,8 @@ Item {
   property var steps: []               // steps of `task`
   property var answer: null            // {text, problem}
   property var notice: null            // {short, full, level, time}
-  property var confirm: null           // {id, summary, total, start, paused, hoverStart, x, y}
-  property var drawings: []            // [{id, shape, ..., until, fade}]
+  property var confirm: null           // {id, summary, total, start, armed, x, y}
+  property var drawings: []            // [{id, shape, ..., until, fade}] (Model.drawing)
   property var bubble: null            // {text, start}
   property var lastResult: null
 
@@ -125,8 +125,10 @@ Item {
     || shownState === "listening" || shownState === "thinking" || ripple !== null
     || (burstStart > 0 && now - burstStart < 0.8) || (errorStart > 0 && now - errorStart < 0.5)
     || bubble !== null || confirm !== null)
+  // Drawings kept until `clear` (ttl_ms 0) need no ticks.
+  readonly property bool drawingsFade: drawings.some(function(d) { return d.until !== Infinity })
   readonly property bool slowTick: linked && (showBuddy && !reduceMotion
-    || drawings.length > 0 || resetAt > 0 || noticeUntil > now || confirm !== null)
+    || drawingsFade || resetAt > 0 || noticeUntil > now || confirm !== null)
 
   Timer {
     interval: ff.fastTick ? 33 : 100
@@ -234,16 +236,13 @@ Item {
     clearDrawings()
     return send({ t: "esc" })
   }
+  // The shown mode changes only when the daemon says so (state, settings).
   function setMode(m) {
     if (m === "drive" && settings.driveConsent !== true) return false
-    mode = m
     return request({ t: "mode", mode: m }) !== ""
   }
+  // Only the changed fields; the daemon sends the whole settings back.
   function setSettings(partial) {
-    var next = {}
-    for (var k in settings) next[k] = settings[k]
-    for (var p in partial) next[p] = partial[p]
-    settings = next
     return request({ t: "settings", set: partial }) !== ""
   }
   function storeKey(name, value) { return request({ t: "key", name: name, value: value }) !== "" }
@@ -253,7 +252,9 @@ Item {
   }
   function answerAction(action) {
     if (action === "dismiss") answer = null
-    return send({ t: "answer", action: action })
+    var msg = { t: "answer", action: action }
+    if (action === "insert") msg.text = answer ? answer.text : ""
+    return send(msg)
   }
   function historyAction(action, id) {
     var msg = { t: "history", action: action }
@@ -272,20 +273,18 @@ Item {
     send({ t: "confirm", id: c.id, approved: !!approved })
   }
 
-  function hoverConfirm(inside) {
+  // A click on the confirm card arms Return (Now). Until then the card
+  // does not answer keys, so typing in the app below never approves it.
+  function armConfirm() {
     var c = confirm
-    if (!c) return
-    var t = Date.now() / 1000
-    var next = { id: c.id, summary: c.summary, total: c.total, start: c.start, paused: c.paused, hoverStart: c.hoverStart, x: c.x, y: c.y }
-    if (inside && next.hoverStart === 0) next.hoverStart = t
-    if (!inside && next.hoverStart > 0) { next.paused += t - next.hoverStart; next.hoverStart = 0 }
-    confirm = next
+    if (!c || c.armed) return
+    confirm = { id: c.id, summary: c.summary, total: c.total, start: c.start, armed: true, x: c.x, y: c.y }
   }
 
+  // The daemon's countdown does not stop for hover, so this one does not.
   function confirmRemaining(c, t) {
     if (!c) return 0
-    var paused = c.paused + (c.hoverStart > 0 ? t - c.hoverStart : 0)
-    return Math.max(0, c.total - (t - c.start - paused))
+    return Math.max(0, c.total - (t - c.start))
   }
 
   // Overlay wants pointer positions while the Drop is shown.
@@ -325,19 +324,23 @@ Item {
     case "point":
       fly(Number(m.x), Number(m.y), false, false)
       holdUntil = t + (Number(m.hold_ms) > 0 ? Number(m.hold_ms) / 1000 : 6) + (flight ? flight.duration : 0)
-      if (m.box && m.box.length === 4)
+      if (Array.isArray(m.box) && m.box.length === 4)
         addDrawing({ id: "point-box", shape: "highlight", x: m.box[0], y: m.box[1], w: m.box[2], h: m.box[3], ttl_ms: Number(m.hold_ms) || 6000 })
       if (m.label) {
         // Above the target: the Drop's pill is below it.
-        var top = (m.box && m.box.length === 4) ? Number(m.box[1]) : Number(m.y) - 14
+        var top = (Array.isArray(m.box) && m.box.length === 4) ? Number(m.box[1]) : Number(m.y) - 14
         addDrawing({ id: "point-label", shape: "label", x: Number(m.x), y: Math.max(8, top - 34), text: String(m.label), ttl_ms: Number(m.hold_ms) || 6000 })
       }
       break
     case "draw": addDrawing(m); break
     case "clear":
-      if (Array.isArray(m.ids)) removeDrawings(m.ids)
-      else clearDrawings()
+      var left = M.afterClear(drawings, m)
+      if (left.length !== drawings.length) drawings = left
+      if (left.length === 0) holdUntil = 0
       break
+    case "hush": bubble = null; break
+    case "toggle": if (shell) shell.toggle(pluginId, ""); break
+    case "consent": openOnboarding(1); break
     case "say":
       bubble = { text: String(m.text || ""), start: t }
       answer = { text: String(m.text || ""), problem: false }
@@ -345,7 +348,7 @@ Item {
     case "confirm":
       confirm = {
         id: String(m.id), summary: String(m.summary || ""), total: Math.max(1, Number(m.countdown_s) || 3),
-        start: t, paused: 0, hoverStart: 0,
+        start: t, armed: false,
         x: m.x === undefined ? NaN : Number(m.x), y: m.y === undefined ? NaN : Number(m.y)
       }
       break
@@ -363,13 +366,12 @@ Item {
     case "answer": answer = { text: String(m.text || ""), problem: m.problem === true }; break
     case "notice": showNotice(m); break
     case "settings":
-      var copy = {}
-      for (var k in m) if (k !== "t") copy[k] = m[k]
-      settings = copy
-      if (copy.mode) mode = copy.mode
-      if (copy.onboarded === false && !onboardingOffered) {
+      var next = M.settingsOf(m)
+      settings = next
+      mode = M.shownMode(next, mode)
+      if (next.onboarded === false && !onboardingOffered) {
         onboardingOffered = true
-        Qt.callLater(function() { ff.openWindow("onboarding") })
+        Qt.callLater(function() { ff.openOnboarding(0) })
       }
       break
     case "recent": recent = Array.isArray(m.items) ? m.items : []; break
@@ -440,40 +442,18 @@ Item {
 
   function addDrawing(m) {
     if (!drawingOn) return
-    var t = Date.now() / 1000
     drawSeq++
-    var d = {
-      id: m.id !== undefined ? String(m.id) : "d" + drawSeq,
-      shape: String(m.shape || "box"),
-      x: Number(m.x), y: Number(m.y), w: Number(m.w) || 0, h: Number(m.h) || 0,
-      x1: Number(m.x1), y1: Number(m.y1), x2: Number(m.x2), y2: Number(m.y2),
-      text: m.text === undefined ? "" : String(m.text),
-      color: M.drawColor(m.color),
-      until: t + (Number(m.ttl_ms) > 0 ? Number(m.ttl_ms) : 6000) / 1000,
-      fade: 0.8
-    }
-    if (d.shape === "arrow" && isNaN(d.x1)) { d.x1 = d.x; d.y1 = d.y; d.x2 = d.x + d.w; d.y2 = d.y + d.h }
+    var d = M.drawing(m, Date.now() / 1000, drawSeq)
+    if (!d) return   // a shape this UI does not know
     var list = drawings.filter(function(o) { return o.id !== d.id })
     list.push(d)
     if (list.length > 24) list = list.slice(list.length - 24)
     drawings = list
   }
 
-  function removeDrawings(ids) {
-    var gone = ids.map(String)
-    drawings = drawings.filter(function(d) { return gone.indexOf(d.id) === -1 })
-  }
-
   function clearDrawings() {
     if (drawings.length > 0) drawings = []
     holdUntil = 0
-  }
-
-  // A click on a drawing. The protocol has no UI message for this yet; the
-  // daemon ignores unknown types (DESIGN.md), so tell it anyway.
-  function dismissDrawing(id) {
-    removeDrawings([id])
-    send({ t: "draw_dismissed", id: id })
   }
 
   // ---- Motion ---------------------------------------------------------------
@@ -584,6 +564,15 @@ Item {
   }
   function closeWindow() { windowPage = "" }
 
+  // Onboarding at a step (1 = What is sent, for the daemon's `consent`).
+  property int onboardingStep: 0
+  signal onboardingJump(int step)
+  function openOnboarding(step) {
+    onboardingStep = step
+    windowPage = "onboarding"
+    onboardingJump(step)
+  }
+
   Variants {
     id: overlays
     model: Quickshell.screens
@@ -615,7 +604,7 @@ Item {
     function mode(name: string): string { return ff.setMode(name) ? "ok" : "refused" }
     function settings(pane: string): string { ff.openWindow("settings", pane || "general"); return "ok" }
     function history(): string { ff.openWindow("history"); return "ok" }
-    function onboarding(): string { ff.openWindow("onboarding"); return "ok" }
+    function onboarding(): string { ff.openOnboarding(0); return "ok" }
     function closeWindow(): string { ff.closeWindow(); return "ok" }
     function confirmAnswer(approved: string): string {
       if (!ff.confirm) return "no confirmation"

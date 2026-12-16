@@ -43,6 +43,10 @@ Column {
       id: keyField
       width: root.width - saveButton.width - removeButton.width - Style.space(16)
       password: true
+      // The kit's TextField reads font.pixelSize in its letterSpacing
+      // binding, which writes `font` again (a binding loop). The same
+      // spacing, from the theme value.
+      font.letterSpacing: text.length > 0 ? Math.round(Style.font.body * 0.25) : 0
       placeholderText: root.stored ? "Paste a new key to replace it" : "Paste the key"
       onAccepted: saveButton.clicked()
     }

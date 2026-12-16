@@ -15,7 +15,11 @@ Item {
   property var service: null
   readonly property var sv: service
   readonly property var s: sv ? sv.settings : ({})
-  property int step: 0
+  property int step: sv ? sv.onboardingStep : 0
+  Connections {
+    target: root.sv
+    function onOnboardingJump(step) { root.step = step }
+  }
   property bool practiced: false
 
   readonly property var steps: [
@@ -30,18 +34,13 @@ Item {
 
   function set(partial) { if (sv) sv.setSettings(partial) }
   function endpoint(which) { return s[which] || { url: "", model: "", keyEnv: "" } }
-  function withField(which, key, value) {
-    var e = endpoint(which), next = {}
-    for (var k in e) next[k] = e[k]
-    next[key] = value
-    var p = {}
-    p[which] = next
-    return p
-  }
+  // The whole endpoint object from the current values, one field changed.
+  function withField(which, key, value) { return M.endpointPatch(s, which, key, value) }
 
   readonly property bool modelsReady: endpoint("planner").url !== "" && endpoint("planner").model !== ""
 
   function next() {
+    // Exactly the daemon's recipients: it checks consent against that list.
     if (step === 1) set({ consent: M.recipients(s) })
     if (step === 3) {
       set({ onboarded: true })
@@ -252,7 +251,7 @@ Item {
         }
       }
       Repeater {
-        model: M.recipients(root.s)
+        model: M.recipientNames(M.recipients(root.s))
         Row {
           required property var modelData
           spacing: Style.space(8)

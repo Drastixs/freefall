@@ -1,137 +1,177 @@
 import QtQuick
 import "Model.js" as M
 
-// One drawing on the overlay (circle, arrow, highlight, box, label), in its
-// own small Canvas so a frame never repaints the whole screen. It fades over
-// its last 0.8 s. Clicks land only on `hits` (the overlay's input region):
-// a 12 px band on a shape's edges, an arrow's ends, a label's bubble. The
-// inside of a box stays click-through for the app under it.
+// One drawing on the overlay (Model.drawing), in its own small Canvas so a
+// frame never repaints the whole screen. The shapes of omarchy/DESIGN.md:
+// box, highlight, ellipse, circle (x y w h); line, arrow (pts); stroke, pen,
+// marker (pts, marker = a wide translucent stroke); label, text, card (text
+// at x y); step (a numbered badge at x y). It uses `color` and `width`, and
+// fades over its last 0.8 s (never when ttl_ms was 0). It takes no input:
+// clicks on it and inside it go to the app below.
 Item {
   id: root
 
   property var d: null
   property real ox: 0
   property real oy: 0
+  property real sw: 1920
+  property real sh: 1080
   property double now: 0
   property string fontFamily: ""
-
-  signal dismissed(string id)
+  property color surface: "#F5FFFFFF"
+  property color ink: M.palette.ink
+  property color hairline: "#24000000"
 
   readonly property string shape: d ? d.shape : ""
-  readonly property bool isArrow: shape === "arrow"
-  readonly property bool isLabel: shape === "label" || shape === "text"
+  readonly property bool isText: shape === "label" || shape === "text" || shape === "card" || shape === "step"
+  readonly property bool isLine: shape === "line" || shape === "arrow"
   readonly property color color: d ? d.color : M.palette.canopy
+  readonly property real lw: d ? d.width : 3
 
-  // Shape rect in surface coordinates.
-  readonly property real rx: d ? d.x - ox : 0
-  readonly property real ry: d ? d.y - oy : 0
-  readonly property real rw: d ? d.w : 0
-  readonly property real rh: d ? d.h : 0
-  readonly property real ax1: d ? d.x1 - ox : 0
-  readonly property real ay1: d ? d.y1 - oy : 0
-  readonly property real ax2: d ? d.x2 - ox : 0
-  readonly property real ay2: d ? d.y2 - oy : 0
+  // The canvas: the shape's area and room for the stroke, halo and head.
+  readonly property real margin: lw + 18
+  readonly property real bx: d ? d.bx - ox - margin : 0
+  readonly property real by: d ? d.by - oy - margin : 0
+  readonly property real bw: d ? d.bw + 2 * margin : 0
+  readonly property real bh: d ? d.bh + 2 * margin : 0
 
-  readonly property real margin: 10
-  readonly property real bx: isArrow ? Math.min(ax1, ax2) - margin : rx - margin
-  readonly property real by: isArrow ? Math.min(ay1, ay2) - margin : ry - margin
-  readonly property real bw: isArrow ? Math.abs(ax2 - ax1) + 2 * margin : rw + 2 * margin
-  readonly property real bh: isArrow ? Math.abs(ay2 - ay1) + 2 * margin : rh + 2 * margin
+  readonly property var anchorPt: d && isText ? M.textAnchor(d) : ({ x: 0, y: 0 })
+  readonly property real axl: anchorPt.x - ox
+  readonly property real ayl: anchorPt.y - oy
 
   opacity: d ? Math.max(0, Math.min(1, (d.until - now) / d.fade)) : 0
 
-  // Click targets, in surface coordinates.
-  readonly property var hits: {
-    var out = []
-    var band = 12
-    if (!d) return out
-    if (isLabel) {
-      out.push({ x: labelBox.x, y: labelBox.y, w: labelBox.width, h: labelBox.height })
-    } else if (isArrow) {
-      out.push({ x: ax1 - band, y: ay1 - band, w: 2 * band, h: 2 * band })
-      out.push({ x: ax2 - band, y: ay2 - band, w: 2 * band, h: 2 * band })
-    } else {
-      var x = rx - 3, y = ry - 3, w = rw + 6, h = rh + 6
-      out.push({ x: x - band / 2, y: y - band / 2, w: w + band, h: band })
-      out.push({ x: x - band / 2, y: y + h - band / 2, w: w + band, h: band })
-      out.push({ x: x - band / 2, y: y + band / 2, w: band, h: Math.max(0, h - band) })
-      out.push({ x: x + w - band / 2, y: y + band / 2, w: band, h: Math.max(0, h - band) })
-    }
-    if (!isLabel && d.text !== "")
-      out.push({ x: labelBox.x, y: labelBox.y, w: labelBox.width, h: labelBox.height })
-    return out
-  }
+  onDChanged: canvas.requestPaint()
 
   Canvas {
     id: canvas
-    visible: !root.isLabel
+    visible: !root.isText
     x: root.bx
     y: root.by
     width: Math.max(1, root.bw)
     height: Math.max(1, root.bh)
     renderStrategy: Canvas.Cooperative
+
+    function path(ctx, pts) {
+      ctx.beginPath()
+      ctx.moveTo(pts[0][0], pts[0][1])
+      for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
+      if (pts.length === 1) ctx.lineTo(pts[0][0] + 0.1, pts[0][1])
+    }
+
+    // The shape's outline, in surface coordinates.
+    function outline(ctx, d, ox, oy) {
+      var x = d.x - ox, y = d.y - oy
+      if (d.shape === "circle" || d.shape === "ellipse") {
+        ctx.beginPath()
+        ctx.ellipse(x, y, d.w, d.h)
+        return
+      }
+      if (d.shape === "box" || d.shape === "highlight") {
+        var r = Math.min(8, Math.min(d.w, d.h) / 3)
+        ctx.beginPath()
+        ctx.roundedRect(x, y, d.w, d.h, r, r)
+        return
+      }
+      path(ctx, d.pts.map(function(p) { return [p[0] - ox, p[1] - oy] }))
+    }
+
     onPaint: {
       var ctx = getContext("2d")
       ctx.reset()
+      var d = root.d
+      if (!d || root.isText) return
       ctx.translate(-root.bx, -root.by)
-      var c = root.color
-      ctx.strokeStyle = c
-      ctx.fillStyle = c
-      if (root.shape === "circle") {
-        ctx.lineWidth = 3
-        ctx.beginPath()
-        ctx.ellipse(root.rx, root.ry, root.rw, root.rh)
+      var c = root.color, w = root.lw
+      ctx.lineCap = "round"
+      ctx.lineJoin = "round"
+
+      if (d.shape === "marker") {
+        outline(ctx, d, root.ox, root.oy)
+        ctx.globalAlpha = 0.38
+        ctx.strokeStyle = c
+        ctx.lineWidth = w
         ctx.stroke()
-      } else if (root.shape === "highlight") {
-        ctx.beginPath()
-        ctx.roundedRect(root.rx - 3, root.ry - 3, root.rw + 6, root.rh + 6, 6, 6)
-        ctx.globalAlpha = 0.14
+        return
+      }
+
+      // A dark halo for light backgrounds, then the ink (as on macOS).
+      outline(ctx, d, root.ox, root.oy)
+      ctx.strokeStyle = "rgba(0,0,0,0.28)"
+      ctx.lineWidth = w + 2.5
+      ctx.stroke()
+      ctx.strokeStyle = c
+      ctx.lineWidth = w
+      ctx.stroke()
+      if (d.shape === "box" || d.shape === "highlight") {
+        ctx.globalAlpha = d.shape === "highlight" ? 0.16 : 0.08
+        ctx.fillStyle = c
         ctx.fill()
         ctx.globalAlpha = 1
+      }
+
+      if (d.shape === "arrow" && d.pts.length >= 2) {
+        var b = d.pts[d.pts.length - 1], a = d.pts[d.pts.length - 2]
+        var tx = b[0] - root.ox, ty = b[1] - root.oy
+        var ang = Math.atan2(b[1] - a[1], b[0] - a[0]), size = 11 + w * 1.6
+        ctx.beginPath()
+        ctx.moveTo(tx, ty)
+        ctx.lineTo(tx - Math.cos(ang - Math.PI / 7) * size, ty - Math.sin(ang - Math.PI / 7) * size)
+        ctx.lineTo(tx - Math.cos(ang + Math.PI / 7) * size, ty - Math.sin(ang + Math.PI / 7) * size)
+        ctx.closePath()
+        ctx.strokeStyle = "rgba(0,0,0,0.28)"
         ctx.lineWidth = 2.5
         ctx.stroke()
-      } else if (root.isArrow) {
-        var a = Math.atan2(root.ay2 - root.ay1, root.ax2 - root.ax1), head = 14
-        ctx.lineWidth = 3
-        ctx.lineCap = "round"
-        ctx.beginPath()
-        ctx.moveTo(root.ax1, root.ay1)
-        ctx.lineTo(root.ax2 - Math.cos(a) * head * 0.6, root.ay2 - Math.sin(a) * head * 0.6)
-        ctx.stroke()
-        ctx.beginPath()
-        ctx.moveTo(root.ax2, root.ay2)
-        ctx.lineTo(root.ax2 - Math.cos(a - Math.PI / 7) * head, root.ay2 - Math.sin(a - Math.PI / 7) * head)
-        ctx.lineTo(root.ax2 - Math.cos(a + Math.PI / 7) * head, root.ay2 - Math.sin(a + Math.PI / 7) * head)
-        ctx.closePath()
+        ctx.fillStyle = c
         ctx.fill()
-      } else {
-        // box: the inspect rectangle, dashed.
-        ctx.lineWidth = 2
-        ctx.setLineDash([6, 4])
-        ctx.beginPath()
-        ctx.roundedRect(root.rx, root.ry, root.rw, root.rh, 6, 6)
-        ctx.stroke()
       }
     }
     Component.onCompleted: requestPaint()
   }
 
-  // A label: a filled bubble at the point (shape "label"), or under the
-  // shape it names, above it near the bottom edge.
+  // A shape's text: a pill under the shape (above it near the bottom edge),
+  // at the end of a line or arrow.
   Rectangle {
-    id: labelBox
-    readonly property real parentW: root.parent ? root.parent.width : 1920
-    readonly property real parentH: root.parent ? root.parent.height : 1080
-    readonly property bool below: root.isLabel || (root.ry + root.rh + 10 + height < parentH)
-    readonly property real anchorX: root.isLabel ? root.rx : (root.isArrow ? root.ax2 : root.rx + root.rw / 2)
-    readonly property real anchorY: root.isLabel ? root.ry : (root.isArrow ? root.ay2 + 14 : root.ry + root.rh + 10)
-    visible: root.d !== null && root.d.text !== ""
+    id: shapeLabel
+    readonly property real midX: root.isLine && root.d && root.d.pts.length > 0
+      ? root.d.pts[root.d.pts.length - 1][0] - root.ox : (root.d ? root.d.bx - root.ox + root.d.bw / 2 : 0)
+    readonly property real topY: root.isLine && root.d && root.d.pts.length > 0
+      ? root.d.pts[root.d.pts.length - 1][1] - root.oy + 14 : (root.d ? root.d.by - root.oy + root.d.bh + 10 : 0)
+    readonly property bool below: topY + height + 8 < root.sh
+    visible: !root.isText && root.d !== null && root.d.text !== ""
+    width: Math.min(300, shapeLabelText.implicitWidth + 20)
+    height: shapeLabelText.implicitHeight + 10
+    radius: height / 2
+    x: Math.min(Math.max(8, midX - width / 2), root.sw - width - 8)
+    y: below ? topY : (root.d ? root.d.by - root.oy - 10 - height : 0)
+    color: root.color
+    border.color: "#D9FFFFFF"
+    border.width: 1
+    Text {
+      id: shapeLabelText
+      anchors.centerIn: parent
+      width: Math.min(280, implicitWidth)
+      text: root.d ? root.d.text : ""
+      textFormat: Text.PlainText
+      color: "white"
+      elide: Text.ElideRight
+      font.family: root.fontFamily
+      font.pixelSize: 13
+      font.weight: Font.DemiBold
+    }
+  }
+
+  // label: a filled pill at the anchor.
+  Rectangle {
+    visible: root.shape === "label"
     width: Math.min(300, labelText.implicitWidth + 20)
     height: labelText.implicitHeight + 10
     radius: height / 2
-    x: Math.min(Math.max(8, anchorX - width / 2), parentW - width - 8)
-    y: below ? anchorY : root.ry - 10 - height
+    x: Math.min(Math.max(8, root.axl - width / 2), root.sw - width - 8)
+    y: Math.min(Math.max(8, root.ayl), root.sh - height - 8)
     color: root.color
+    border.color: "#D9FFFFFF"
+    border.width: 1
     Text {
       id: labelText
       anchors.centerIn: parent
@@ -146,16 +186,92 @@ Item {
     }
   }
 
-  Repeater {
-    model: root.hits
-    MouseArea {
-      required property var modelData
-      x: modelData.x
-      y: modelData.y
-      width: modelData.w
-      height: modelData.h
-      cursorShape: Qt.PointingHandCursor
-      onClicked: root.dismissed(root.d.id)
+  // text: the words alone, in the color, with a dark outline.
+  Text {
+    visible: root.shape === "text"
+    width: Math.min(360, implicitWidth)
+    x: Math.min(Math.max(8, root.axl), root.sw - width - 8)
+    y: Math.min(Math.max(8, root.ayl), root.sh - height - 8)
+    text: root.d ? root.d.text : ""
+    textFormat: Text.PlainText
+    wrapMode: Text.Wrap
+    color: root.color
+    style: Text.Outline
+    styleColor: "#80000000"
+    font.family: root.fontFamily
+    font.pixelSize: 16
+    font.weight: Font.Bold
+  }
+
+  // card: a note on the panel surface, with an accent bar in the color.
+  Rectangle {
+    visible: root.shape === "card"
+    width: Math.min(280, cardText.implicitWidth) + 28
+    height: cardText.height + 20
+    radius: 10
+    x: Math.min(Math.max(8, root.axl), root.sw - width - 8)
+    y: Math.min(Math.max(8, root.ayl), root.sh - height - 8)
+    color: root.surface
+    border.color: root.hairline
+    border.width: 1
+    Rectangle { x: 6; y: 8; width: 3; height: parent.height - 16; radius: 1.5; color: root.color }
+    Text {
+      id: cardText
+      x: 18
+      y: 10
+      width: Math.min(280, implicitWidth)
+      text: root.d ? root.d.text : ""
+      textFormat: Text.PlainText
+      wrapMode: Text.Wrap
+      maximumLineCount: 8
+      elide: Text.ElideRight
+      color: root.ink
+      font.family: root.fontFamily
+      font.pixelSize: 13
+    }
+  }
+
+  // step: a numbered badge centred on the anchor, its text beside it.
+  Item {
+    visible: root.shape === "step"
+    x: root.axl - 13
+    y: root.ayl - 13
+    Rectangle {
+      width: 26; height: 26; radius: 13
+      color: root.color
+      border.color: "white"
+      border.width: 2
+      Text {
+        anchors.centerIn: parent
+        text: root.d ? (root.d.k !== "" ? root.d.k : "•") : ""
+        color: "white"
+        font.family: root.fontFamily
+        font.pixelSize: 13
+        font.weight: Font.Bold
+      }
+    }
+    Rectangle {
+      visible: root.d !== null && root.d.text !== ""
+      x: 32
+      y: 13 - height / 2
+      width: Math.min(280, stepText.implicitWidth + 16)
+      height: stepText.implicitHeight + 8
+      radius: height / 2
+      color: root.surface
+      border.color: root.hairline
+      border.width: 1
+      Text {
+        id: stepText
+        anchors.centerIn: parent
+        width: Math.min(264, implicitWidth)
+        text: root.d ? root.d.text : ""
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        color: root.ink
+        font.family: root.fontFamily
+        font.pixelSize: 12
+        font.weight: Font.DemiBold
+      }
     }
   }
 }

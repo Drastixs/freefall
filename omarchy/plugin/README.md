@@ -26,16 +26,20 @@ every 10 s.
 
 ## Keys
 
-Add these lines to `~/.config/hypr/bindings.lua`:
+`omarchy/install.sh` adds these binds in `~/.config/hypr/freefall.lua` (the
+file is `omarchy/hypr/freefall.lua`) and a `require("hypr.freefall")` line in
+`~/.config/hypr/hyprland.lua`. `omarchy/uninstall.sh` removes both.
 
-```lua
-o.bind_hold("SUPER + ALT + A", "Freefall: talk", { ipc = "freefall.talkStart" }, "Freefall: send", { ipc = "freefall.talkStop" })
-o.bind("SUPER + CTRL + SHIFT + F", "Freefall command box", { ipc = "freefall.toggle" })
-o.bind("ESCAPE", "Freefall: Esc", "freefall-omarchy ctl esc", { non_consuming = true })
-```
+| Key | Command | What it does |
+| --- | --- | --- |
+| hold SUPER+ALT+A | `freefall-omarchy ctl talk on`, then `talk off` | talk: the mic is open while you hold the keys |
+| SUPER+CTRL+SHIFT+F | `freefall-omarchy ctl toggle` | open or close the command box (the daemon sends `toggle` to the plugin) |
+| Esc | `freefall-omarchy ctl esc` | clear the drawings and stop the speech bubble |
 
 The Esc bind does not take the key from your apps. Esc twice within 1 s
-stops everything (the daemon does this).
+stops everything (the daemon does this). The binds go through the daemon, so
+they also work when the shell reloads. The IPC methods below do the same
+things from a script.
 
 ## IPC
 
@@ -62,10 +66,15 @@ text: `ok`, `not connected`, `refused`, or a value.
 ## What the overlay takes
 
 The overlay is one full-screen layer surface on each monitor. Its input
-region holds only the stop button on the pill, the confirm pill, and the
-drawings (the edges of a shape, the ends of an arrow, a label). All other
-clicks go to the windows below. It takes the keyboard only while a confirm
-pill shows on that monitor (Return = Now, Esc = Cancel).
+region holds only the stop button on the pill and the confirm pill. All other
+clicks, also on and inside drawings, go to the windows below. The overlay
+never takes the keyboard by itself: while a confirm pill shows, it can get
+the keyboard only when you click the pill (on-demand focus), so your typing
+and the agent's virtual keyboard keep going to the app. After that click,
+Return = Now and Esc = Cancel on the pill. Esc also goes to the daemon
+through the Esc bind at all times. When the countdown ends, the plugin says
+no (`confirm` with `approved: false`); the countdown does not stop on hover,
+because the daemon's countdown does not.
 
 ## Test
 
@@ -82,9 +91,12 @@ python3 omarchy/plugin/test/fake_daemon.py --socket /tmp/ff/ui.sock wait-log --l
 
 Scenarios: `connect`, `listen`, `full`, `states`, `state NAME [LABEL]`,
 `flight`, `fly X Y [preview]`, `confirm [SUMMARY]`, `say [TEXT]`, `answer`,
-`error`, `notices`, `draw [TTL_MS]`, `guide`, `task [TITLE]`, `history`,
-`idle`, `disconnect`. `send JSON` sends one line to the UI. `set JSON`
-changes the daemon's settings. The fake daemon does not start when a live
+`error`, `notices`, `draw [TTL_MS]`, `shapes [TTL_MS]` (every shape of the
+geometry table; 0 keeps them), `clear-area`, `guide`, `task [TITLE]`,
+`history`, `idle`, `disconnect`. `send JSON` sends one line to the UI. `set JSON`
+changes the daemon's settings. The fake daemon sends `settings` in the
+daemon's nested shape, with `recipients`, `consented`, `effectiveMode` and
+`demo`. The fake daemon does not start when a live
 daemon already listens on the socket, and it never writes a key to the log
 (only its length).
 
