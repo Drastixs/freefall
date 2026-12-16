@@ -1,98 +1,6 @@
-//! Pixels: X11 ZPixmap (or PipeWire BGRx/RGBx) rows to RGB, a black canvas
-//! that only the target's windows are pasted on (Private mode), downscaling
-//! and JPEG. Pure, so it is tested on any OS.
-
-/// How one pixel is laid out in the source image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PixelFormat {
-    /// 24 or 32 (X11 depth 24 and 32 visuals use 32; some servers pack 24).
-    pub bits_per_pixel: u8,
-    pub red_mask: u32,
-    pub green_mask: u32,
-    pub blue_mask: u32,
-    /// Image byte order: true for LSBFirst (little endian).
-    pub lsb_first: bool,
-}
-
-impl PixelFormat {
-    /// The common X11 TrueColor layout on little-endian machines (BGRX bytes).
-    pub const BGRX: PixelFormat = PixelFormat {
-        bits_per_pixel: 32,
-        red_mask: 0x00ff_0000,
-        green_mask: 0x0000_ff00,
-        blue_mask: 0x0000_00ff,
-        lsb_first: true,
-    };
-    /// PipeWire `RGBx` / `RGBA` (bytes R, G, B, X).
-    pub const RGBX: PixelFormat = PixelFormat {
-        bits_per_pixel: 32,
-        red_mask: 0x0000_00ff,
-        green_mask: 0x0000_ff00,
-        blue_mask: 0x00ff_0000,
-        lsb_first: true,
-    };
-}
-
-fn channel(pixel: u32, mask: u32) -> u8 {
-    if mask == 0 {
-        return 0;
-    }
-    let shift = mask.trailing_zeros();
-    let bits = (mask >> shift).count_ones();
-    let v = (pixel & mask) >> shift;
-    if bits >= 8 {
-        (v >> (bits - 8)) as u8
-    } else {
-        ((v * 255) / ((1 << bits) - 1)) as u8
-    }
-}
-
-/// Rows of `stride` bytes to tightly packed RGB.
-pub fn to_rgb(data: &[u8], width: u32, height: u32, stride: usize, f: PixelFormat) -> Result<Vec<u8>, String> {
-    let bytes = match f.bits_per_pixel {
-        32 => 4,
-        24 => 3,
-        other => return Err(format!("unsupported pixel size: {other} bits")),
-    };
-    let (w, h) = (width as usize, height as usize);
-    if stride < w * bytes || data.len() < stride * h.saturating_sub(1) + w * bytes {
-        return Err("short image".into());
-    }
-    let mut out = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
-        let row = &data[y * stride..y * stride + w * bytes];
-        // The common X11 and PipeWire layouts already have byte-sized channels.
-        // Drop the fourth byte without assembling a word and decoding three masks per pixel.
-        if f == PixelFormat::BGRX {
-            out.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]));
-            continue;
-        }
-        if f == PixelFormat::RGBX {
-            out.extend(row.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
-            continue;
-        }
-        for px in row.chunks_exact(bytes) {
-            let mut v = 0u32;
-            for (i, b) in px.iter().enumerate() {
-                let shift = if f.lsb_first { 8 * i } else { 8 * (bytes - 1 - i) };
-                v |= (*b as u32) << shift;
-            }
-            out.extend_from_slice(&[
-                channel(v, f.red_mask),
-                channel(v, f.green_mask),
-                channel(v, f.blue_mask),
-            ]);
-        }
-    }
-    Ok(out)
-}
-
-/// X11 scanline length in bytes for a ZPixmap row.
-pub fn x11_stride(width: u32, bits_per_pixel: u8, scanline_pad: u8) -> usize {
-    let bits = width as usize * bits_per_pixel as usize;
-    let pad = scanline_pad.max(8) as usize;
-    bits.div_ceil(pad) * pad / 8
-}
+//! Pixels: grim's PPM (and BGRx/RGBx rows) to RGB, a black canvas that only
+//! the target's windows are pasted on (Private mode), downscaling and JPEG.
+//! Pure, so it is tested on any OS.
 
 /// An RGB image. Private-mode frames start black: only the target's pixels
 /// are pasted in, so nothing else can show.
@@ -187,6 +95,50 @@ pub fn to_canvas(rect: [f64; 4], region: [f64; 4], size: [u32; 2]) -> [i64; 4] {
     [x, y, (rect[2] * sx).round() as i64, (rect[3] * sy).round() as i64]
 }
 
+/// A binary PPM (`P6`, 8 bits per channel), as `grim -t ppm` writes it.
+pub fn from_ppm(data: &[u8]) -> Result<Canvas, String> {
+    let mut pos = 0;
+    let mut fields = Vec::new();
+    while fields.len() < 4 {
+        while pos < data.len() && data[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if data.get(pos) == Some(&b'#') {
+            while pos < data.len() && data[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        let start = pos;
+        while pos < data.len() && !data[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if start == pos {
+            return Err("ppm: short header".into());
+        }
+        fields.push(String::from_utf8_lossy(&data[start..pos]).to_string());
+    }
+    if fields[0] != "P6" {
+        return Err("ppm: not a binary PPM (P6)".into());
+    }
+    let num = |s: &str| s.parse::<u32>().map_err(|_| format!("ppm: bad number {s}"));
+    let (w, h, max) = (num(&fields[1])?, num(&fields[2])?, num(&fields[3])?);
+    if max != 255 {
+        return Err(format!("ppm: {max} levels, need 255"));
+    }
+    // One whitespace byte ends the header.
+    let body = data.get(pos + 1..).ok_or("ppm: no pixels")?;
+    let n = w as usize * h as usize * 3;
+    if body.len() < n || w == 0 || h == 0 {
+        return Err("ppm: short image".into());
+    }
+    Ok(Canvas {
+        width: w,
+        height: h,
+        rgb: body[..n].to_vec(),
+    })
+}
+
 /// Frames wider than this are scaled down before encoding.
 pub const MAX_FRAME_WIDTH: u32 = 1920;
 pub const JPEG_QUALITY: u8 = 70;
@@ -196,76 +148,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn common_layouts_ignore_alpha_and_padding_between_rows() {
-        let data = [
-            1, 2, 3, 91, 4, 5, 6, 92, 81, 82, 83, // two pixels and three padding bytes
-            7, 8, 9, 93, 10, 11, 12, 94, // no padding after the last row
-        ];
-        for (format, expected) in [
-            (PixelFormat::BGRX, [3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10]),
-            (PixelFormat::RGBX, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
-        ] {
-            assert_eq!(to_rgb(&data, 2, 2, 11, format).unwrap(), expected);
-            assert!(to_rgb(&data[..18], 2, 2, 11, format).is_err());
-            assert!(to_rgb(&data, 2, 2, 7, format).is_err());
-        }
-    }
-
-    #[test]
-    fn packed_bgr_keeps_its_three_byte_pixels() {
-        let bgr = PixelFormat {
-            bits_per_pixel: 24,
-            ..PixelFormat::BGRX
-        };
-        assert_eq!(to_rgb(&[1, 2, 3, 4, 5, 6], 2, 1, 6, bgr).unwrap(), [3, 2, 1, 6, 5, 4]);
-    }
-
-    #[test]
-    fn converts_x11_and_pipewire_layouts() {
-        // Two BGRX pixels: red, then blue; 4 bytes of row padding.
-        let data = [0, 0, 255, 0, 255, 0, 0, 0, 9, 9, 9, 9];
-        assert_eq!(
-            to_rgb(&data, 2, 1, 12, PixelFormat::BGRX).unwrap(),
-            vec![255, 0, 0, 0, 0, 255]
-        );
-        let rgbx = [10, 20, 30, 0];
-        assert_eq!(to_rgb(&rgbx, 1, 1, 4, PixelFormat::RGBX).unwrap(), vec![10, 20, 30]);
-        let msb = PixelFormat {
-            lsb_first: false,
-            ..PixelFormat::BGRX
-        };
-        assert_eq!(to_rgb(&[0, 1, 2, 3], 1, 1, 4, msb).unwrap(), vec![1, 2, 3]);
-        let rgb565 = PixelFormat {
-            bits_per_pixel: 32,
-            red_mask: 0xf800,
-            green_mask: 0x07e0,
-            blue_mask: 0x1f,
-            lsb_first: true,
-        };
-        assert_eq!(
-            to_rgb(&[0xff, 0xff, 0, 0], 1, 1, 4, rgb565).unwrap(),
-            vec![255, 255, 255]
-        );
-        assert!(
-            to_rgb(&data, 4, 1, 12, PixelFormat::BGRX).is_err(),
-            "row longer than the stride"
-        );
-        assert!(to_rgb(&data, 3, 2, 12, PixelFormat::BGRX).is_err(), "short image");
-        assert!(
-            to_rgb(
-                &data,
-                1,
-                1,
-                4,
-                PixelFormat {
-                    bits_per_pixel: 16,
-                    ..PixelFormat::BGRX
-                }
-            )
-            .is_err()
-        );
-        assert_eq!(x11_stride(3, 32, 32), 12);
-        assert_eq!(x11_stride(3, 24, 32), 12);
+    fn reads_grims_ppm() {
+        let mut data = b"P6\n# grim\n2 1\n255\n".to_vec();
+        data.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+        let c = from_ppm(&data).unwrap();
+        assert_eq!((c.width, c.height, c.rgb.clone()), (2, 1, vec![1, 2, 3, 4, 5, 6]));
+        assert!(from_ppm(&data[..data.len() - 1]).is_err(), "short");
+        assert!(from_ppm(b"P5\n1 1\n255\n\0").is_err(), "grey");
+        assert!(from_ppm(b"P6\n1 1\n65535\n\0\0\0\0\0\0").is_err(), "16 bit");
+        assert!(from_ppm(b"P6").is_err());
     }
 
     #[test]

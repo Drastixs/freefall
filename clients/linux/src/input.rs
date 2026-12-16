@@ -3,8 +3,8 @@
 //! Background mode never touches the pointer or the keyboard: on Linux it
 //! acts only through AT-SPI on the bound target's elements (`press #N`,
 //! `type #N`, `focus #N`), so coordinate input is refused there. Drive mode
-//! posts system input through XTest (X11) or the RemoteDesktop portal
-//! (Wayland); both use the operations below.
+//! posts through the Wayland virtual pointer and keyboard (`wl_input`) with
+//! the operations below.
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::lines::Button;
@@ -16,7 +16,7 @@ use crate::keysyms;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
-    /// Absolute pointer position in global points (X11 root pixels).
+    /// Absolute pointer position in Hyprland layout coordinates.
     Motion {
         x: f64,
         y: f64,
@@ -25,7 +25,7 @@ pub enum Op {
         button: Button,
         press: bool,
     },
-    /// X button 4 to 7, `count` clicks.
+    /// Wheel direction as X button 4 (up) to 7 (right), `count` clicks.
     Scroll {
         x_button: u8,
         count: u32,

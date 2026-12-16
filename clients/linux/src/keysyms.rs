@@ -1,9 +1,8 @@
-//! Key names (the brain's `press` grammar) to X keysyms, and pointer buttons
-//! to X button numbers and evdev codes. Pure, so it is tested on any OS.
+//! Key names (the brain's `press` grammar) to XKB keysyms, and pointer
+//! buttons to evdev codes. Pure, so it is tested on any OS.
 //!
-//! XTest (X11 drive mode) needs a keycode: the backend looks the keysym up
-//! in the keyboard map. The RemoteDesktop portal (Wayland drive mode) takes
-//! the keysym itself.
+//! The virtual keyboard (`wl_input`) gives every keysym its own keycode in
+//! the keymap it uploads (`keymap`).
 
 use freefall_client_core::lines::Button;
 
@@ -50,7 +49,7 @@ const NAMED: &[(&str, u32)] = &[
 
 pub const ESCAPE: u32 = 0xff1b;
 
-/// Modifier keysyms: drive input must not start while the user holds one.
+/// Modifier keysyms.
 pub const MODIFIERS: [u32; 8] = [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec];
 
 /// A keysym for one character: Latin-1 maps to itself, the rest of Unicode
@@ -83,15 +82,6 @@ pub fn keysym(key: &str) -> Result<u32, String> {
     }
 }
 
-/// X core pointer button numbers. Scroll is 4/5 (vertical) and 6/7 (horizontal).
-pub fn x_button(b: Button) -> u8 {
-    match b {
-        Button::Left => 1,
-        Button::Middle => 2,
-        Button::Right => 3,
-    }
-}
-
 /// Scroll clicks as X buttons: one press and release per unit.
 pub fn scroll_buttons(dx: i64, dy: i64) -> Vec<(u8, u32)> {
     let mut out = Vec::new();
@@ -104,7 +94,7 @@ pub fn scroll_buttons(dx: i64, dy: i64) -> Vec<(u8, u32)> {
     out
 }
 
-/// linux/input-event-codes.h BTN_LEFT, BTN_RIGHT, BTN_MIDDLE (the RemoteDesktop portal).
+/// linux/input-event-codes.h BTN_LEFT, BTN_RIGHT, BTN_MIDDLE (the virtual pointer).
 pub fn evdev_button(b: Button) -> i32 {
     match b {
         Button::Left => 0x110,
@@ -133,7 +123,6 @@ mod tests {
         assert_eq!(char_keysym('\u{7}'), None);
         assert_eq!(scroll_buttons(0, -3), vec![(4, 3)]);
         assert_eq!(scroll_buttons(2, 1), vec![(5, 1), (7, 2)]);
-        assert_eq!(x_button(Button::Right), 3);
         assert_eq!(evdev_button(Button::Left), 0x110);
         assert!(MODIFIERS.contains(&keysym("ctrl").unwrap()));
     }

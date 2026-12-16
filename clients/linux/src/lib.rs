@@ -1,52 +1,50 @@
-//! Freefall client for Linux.
+//! Freefall client for Omarchy (Arch Linux, Hyprland 0.57+). No other
+//! desktop is supported: no X11, no other Wayland compositor.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Linux backends:
+//! `freefall-client-core`. This crate adds the Hyprland backends:
 //!
-//! - X11 ([`x11`]): full screen from the root window (the default); Private
-//!   mode pastes only the bound process's own window pixmaps (Composite,
-//!   `_NET_WM_PID` plus the /proc start time) onto a black frame, and fails
-//!   closed: a window shows only after the Damage extension reports the app
-//!   drew into it. Drive-mode input with XTest. Esc twice from XInput2 raw events.
-//! - Wayland ([`portal_dbus`]): the ScreenCast portal (monitor source for full
-//!   screen, window source for Private mode) with frames from PipeWire
-//!   (`pipewire` feature); drive-mode input through the RemoteDesktop portal;
-//!   the GlobalShortcuts portal binds a stop shortcut that stops everything.
-//! - Accessibility on both ([`atspi`], [`ax`], [`atspi_dbus`]): AT-SPI over
-//!   D-Bus, only the target's own connections (pid plus start time), checked
-//!   again for every bus name met while walking. Background mode acts through
-//!   Action, EditableText and Component.GrabFocus, never the pointer. Password
-//!   text is never read. Full-screen sessions do not touch AT-SPI at all.
-//!
-//! `platform: "linux"` in session.create comes from the client name (core
-//! `platform_of`). User input reaches the session through the core runner's
-//! `RunHooks.user_events`; acting modes are refused without a working stop
-//! monitor.
+//! - [`hypr`]: the Hyprland IPC socket (`j/monitors`, `j/clients`,
+//!   `j/cursorpos`, `j/layers`), typed.
+//! - [`capture`]: displays and windows from the IPC in layout coordinates.
+//!   Full-screen frames from `grim`; Private frames from the target's own
+//!   windows only ([`toplevel`], Hyprland's toplevel export), so no other
+//!   app is in them, even under a translucent window (fail closed).
+//! - [`wl_input`] (drive mode): the wlr virtual pointer and the virtual
+//!   keyboard with a keymap made for the keysyms needed ([`keymap`]).
+//! - [`takeover`]: reads the pointer about 20 times a second; motion the
+//!   agent did not make is the user's. Esc comes from a Hyprland bind
+//!   through the daemon ([`takeover::Takeover::esc`]).
+//! - Accessibility ([`atspi`], [`ax`], [`atspi_dbus`]): AT-SPI over D-Bus,
+//!   only the target's own connections (pid plus start time); extents are
+//!   window-relative plus the window's place from the IPC. Background mode
+//!   acts through Action, EditableText and Component.GrabFocus, never the
+//!   pointer. Password text is never read. Full-screen sessions do not
+//!   touch AT-SPI at all.
 //!
 //! Everything OS-specific is behind `cfg(target_os = "linux")`; the rules
-//! (pixels, ownership, paint tracking, the AT-SPI walk, key maps, event
-//! mapping, portal parsing) are pure and tested on any OS.
+//! (IPC parsing, masks, keymaps, the AT-SPI walk, key maps) are pure and
+//! tested on any OS.
 
 pub mod atspi;
 pub mod ax;
-pub mod display;
+pub mod capture;
+pub mod hypr;
 pub mod input;
+pub mod keymap;
 pub mod keysyms;
 pub mod monitor;
 pub mod pixels;
-pub mod portal;
 pub mod proc;
+pub mod takeover;
 pub mod target;
-pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
-pub mod portal_dbus;
-#[cfg(all(target_os = "linux", feature = "pipewire"))]
-pub mod pw;
+pub mod toplevel;
 #[cfg(target_os = "linux")]
-pub mod x11;
+pub mod wl_input;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::fakes;
@@ -56,6 +54,7 @@ use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 use freefall_client_core::session::UserMonitor;
 
 use crate::monitor::ChannelMonitor;
+use crate::takeover::Takeover;
 
 pub const CLIENT_NAME: &str = "freefall-linux/0.1";
 
@@ -67,17 +66,19 @@ pub fn disclosure(a: &Args) -> String {
     };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
-         Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
+         Press Ctrl+C here to stop (the Freefall daemon adds Esc twice); moving the pointer takes over.",
         a.brain
     )
 }
 
-/// The real backends for one run, with the app instance `--private` resolved
-/// to and the user-input monitor (None when none could start).
+/// The real backends for one session, with the app instance `private`
+/// resolved to, the user-input monitor for the session, and the takeover
+/// watcher (keep it alive for the session; it also takes Esc presses).
 pub struct Real {
     pub backends: Backends,
     pub target: Option<TargetBinding>,
     pub monitor: Option<ChannelMonitor>,
+    pub takeover: Option<Takeover>,
 }
 
 /// Acting modes need a way for the user to stop the agent.
@@ -86,15 +87,16 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
         Some(m) => Ok(m),
         None if mode.posts_nothing() => Ok(ChannelMonitor::idle()),
         None => Err(format!(
-            "{} mode needs a way to stop the agent (Esc twice on X11, a bound stop shortcut on Wayland), and none is available",
+            "{} mode needs a way to stop the agent (the pointer watcher on Hyprland), and none is available",
             mode.as_str()
         )),
     }
 }
 
-/// Run against the brain with the real Linux backends.
+/// Run against the brain with the real Hyprland backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
-    let real = real_backends(a.mode, a.private.as_deref())?;
+    let real = hyprland_backends(a.mode, a.private.as_deref())?;
+    let _takeover = real.takeover;
     let monitor = require_monitor(a.mode, real.monitor)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -111,7 +113,7 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 }
 
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
-/// Linux backends (Linux only).
+/// Hyprland backends (Omarchy only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a = match runner::parse_args(&args) {
@@ -132,17 +134,72 @@ pub fn main() -> i32 {
     runner::exit_code(result)
 }
 
-/// The Linux backends for this session.
-pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+/// The Hyprland backends for one session. `private` is an app name (Wayland
+/// app id, process name, executable or AT-SPI name) or `pid:N`; None is full
+/// screen. Needs a Hyprland session (`HYPRLAND_INSTANCE_SIGNATURE`).
+/// Drive mode connects the virtual pointer and keyboard; the other modes
+/// post nothing (background acts on AT-SPI elements only).
+pub fn hyprland_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    hyprland_backends_with(mode, private, &Options::default())
+}
+
+/// Settings for [`hyprland_backends_with`].
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Kept so callers still build; it changes nothing now. Private frames
+    /// hold only the target's own window surfaces (Hyprland's toplevel
+    /// export), so no layer surface, Freefall's overlay included, is ever
+    /// in them, and nothing needs to be painted black.
+    pub shown_layers: Vec<String>,
+}
+
+/// [`hyprland_backends`] with [`Options`].
+pub fn hyprland_backends_with(mode: Mode, private: Option<&str>, options: &Options) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, options)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
-        Err("the real Linux backends run on Linux only; use --fake here".into())
+        let _ = (mode, private, options);
+        Err("the Hyprland backends run on Linux only; use --fake here".into())
     }
+}
+
+/// The name the binaries used before Omarchy: the same as [`hyprland_backends`].
+pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    hyprland_backends(mode, private)
+}
+
+/// A window's place for AT-SPI: the target's shown windows.
+pub fn places(clients: &[hypr::Client], monitors: &[hypr::Monitor], pid: u32) -> Vec<atspi::Place> {
+    clients
+        .iter()
+        .filter(|c| c.pid() == Some(pid) && c.shown(monitors))
+        .map(|c| atspi::Place {
+            title: c.title.clone(),
+            rect: c.rect(),
+        })
+        .collect()
+}
+
+/// `--private` candidates from the compositor: every window's owner, named
+/// by its Wayland app id and its process names.
+pub fn window_candidates(
+    clients: &[hypr::Client],
+    probe: &dyn freefall_client_core::privacy::ProcessProbe,
+) -> Vec<target::Candidate> {
+    clients
+        .iter()
+        .filter_map(|c| {
+            let binding = capture::owner(c, probe)?;
+            let mut names = proc::names(binding.pid);
+            if !c.class.is_empty() {
+                names.push(c.class.clone());
+            }
+            Some(target::Candidate { binding, names })
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -152,9 +209,10 @@ mod linux {
     use freefall_client_core::privacy::{AxNode, ProcessProbe};
     use freefall_client_core::protocol::AxElement;
 
-    use crate::display::{self, DisplayServer};
+    use crate::capture::{HyprCapture, Hyprland};
     use crate::proc::ProcProbe;
-    use crate::target::{self, Candidate};
+    use crate::takeover::AgentPointer;
+    use crate::target::Candidate;
 
     fn atspi_candidates(src: &mut atspi_dbus::DbusSource, probe: &ProcProbe) -> Vec<Candidate> {
         src.app_names()
@@ -171,10 +229,9 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
-        let server = display::detect(&|k| std::env::var(k).ok());
+    pub fn build(mode: Mode, private: Option<&str>, options: &Options) -> Result<Real, String> {
+        hypr::socket_path(&|k| std::env::var(k).ok())?;
         let probe = ProcProbe;
-        let (monitor, tx) = ChannelMonitor::new();
         // AT-SPI only in Private mode: full screen reads no app's tree, so it
         // neither connects to the accessibility bus nor turns it on.
         let mut atspi = match private {
@@ -184,69 +241,44 @@ mod linux {
             ),
             None => None,
         };
-        match server {
-            DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
-            DisplayServer::X11 => {
-                let x = x11::X11::connect()?;
-                let target = match (private, atspi.as_mut()) {
-                    (Some(name), Some(a)) => {
-                        let mut candidates = x.candidates(&probe);
-                        candidates.extend(atspi_candidates(a, &probe));
-                        Some(target::resolve(name, &target::merge(candidates))?)
-                    }
-                    _ => None,
-                };
-                let capture = x11::X11Capture::new(x, target)?;
-                let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
-                } else {
-                    Box::new(input::ElementsOnly)
-                };
-                let monitor = x11::start_monitor(tx).ok().map(|_| monitor);
-                Ok(Real {
-                    backends: Backends {
-                        capture: Box::new(capture),
-                        ax: ax_backend(atspi),
-                        input,
-                        probe: Box::new(ProcProbe),
-                    },
-                    target,
-                    monitor,
-                })
+        let target = match (private, atspi.as_mut()) {
+            (Some(name), Some(a)) => {
+                let mut candidates = window_candidates(&hypr::clients()?, &probe);
+                candidates.extend(atspi_candidates(a, &probe));
+                Some(target::resolve(name, &target::merge(candidates))?)
             }
-            DisplayServer::Wayland => {
-                let target = match (private, atspi.as_mut()) {
-                    (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
-                    _ => None,
-                };
-                let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
-                let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
-                let session = std::rc::Rc::new(session);
-                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
-                let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session))
-                } else {
-                    Box::new(input::ElementsOnly)
-                };
-                // No bound stop shortcut means no monitor: acting modes are refused.
-                let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
-                Ok(Real {
-                    backends: Backends {
-                        capture: Box::new(capture),
-                        ax: ax_backend(atspi),
-                        input,
-                        probe: Box::new(ProcProbe),
-                    },
-                    target,
-                    monitor,
-                })
-            }
-        }
+            _ => None,
+        };
+        let capture =
+            HyprCapture::new(Hyprland, Box::new(ProcProbe), target)?.show_layers(options.shown_layers.clone());
+        let (monitor, tx) = ChannelMonitor::new();
+        let agent = AgentPointer::default();
+        let input: Box<dyn Input> = if mode == Mode::Drive {
+            Box::new(wl_input::WlInput::connect(agent.clone())?)
+        } else {
+            Box::new(input::ElementsOnly)
+        };
+        let takeover = Takeover::start(tx, agent);
+        Ok(Real {
+            backends: Backends {
+                capture: Box::new(capture),
+                ax: ax_backend(atspi),
+                input,
+                probe: Box::new(ProcProbe),
+            },
+            target,
+            monitor: Some(monitor),
+            takeover: Some(takeover),
+        })
     }
 
     fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {
         match atspi {
-            Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe))),
+            Some(src) => Box::new(ax::AtspiAx::new(
+                src,
+                Box::new(ProcProbe),
+                Box::new(|pid| Ok(places(&hypr::clients()?, &hypr::monitors()?, pid))),
+            )),
             None => Box::new(NoAccessibility),
         }
     }
@@ -262,16 +294,6 @@ mod linux {
             Err("no_target_app".into())
         }
     }
-
-    #[cfg(feature = "pipewire")]
-    fn frame_source(fd: zbus::zvariant::OwnedFd, node: u32) -> Result<Box<dyn portal_dbus::FrameSource>, String> {
-        Ok(Box::new(pw::PipeWireFrames::start(fd, node)?))
-    }
-
-    #[cfg(not(feature = "pipewire"))]
-    fn frame_source(_fd: zbus::zvariant::OwnedFd, _node: u32) -> Result<Box<dyn portal_dbus::FrameSource>, String> {
-        Err("this build has no PipeWire support (Wayland capture); rebuild with --features pipewire".into())
-    }
 }
 
 #[cfg(test)]
@@ -282,9 +304,9 @@ mod tests {
     #[test]
     fn disclosure_platform_and_the_stop_monitor_rule() {
         let full = runner::parse_args(&["--fake".to_string()]).unwrap();
-        assert!(disclosure(&full).contains("full screen") && disclosure(&full).contains("Esc twice"));
-        let private = runner::parse_args(&["--private".to_string(), "gedit".to_string()]).unwrap();
-        assert!(disclosure(&private).contains("only the windows of gedit"));
+        assert!(disclosure(&full).contains("full screen") && disclosure(&full).contains("Ctrl+C"));
+        let private = runner::parse_args(&["--private".to_string(), "foot".to_string()]).unwrap();
+        assert!(disclosure(&private).contains("only the windows of foot"));
         assert_eq!(platform_of(CLIENT_NAME), Some("linux"));
         assert!(require_monitor(Mode::DryRun, None).is_ok());
         assert!(require_monitor(Mode::Guide, None).is_ok());
@@ -305,13 +327,42 @@ mod tests {
     }
 
     #[test]
+    fn candidates_and_places_come_from_hyprland() {
+        struct Live;
+        impl freefall_client_core::privacy::ProcessProbe for Live {
+            fn start_time(&self, pid: u32) -> Option<u64> {
+                (pid == 5305).then_some(77)
+            }
+        }
+        let m = hypr::parse_monitors(include_str!("../fixtures/hypr/monitors.json")).unwrap();
+        let c = hypr::parse_clients(include_str!("../fixtures/hypr/clients.json")).unwrap();
+        let cands = window_candidates(&c, &Live);
+        assert_eq!(cands.len(), 1, "only live owners");
+        assert!(cands[0].names.contains(&"ff-float".to_string()));
+        assert_eq!(
+            target::resolve("FF-FLOAT", &cands),
+            Ok(TargetBinding {
+                pid: 5305,
+                start_time: 77
+            })
+        );
+        assert_eq!(
+            places(&c, &m, 5305),
+            vec![atspi::Place {
+                title: "foot".into(),
+                rect: [700.0, 300.0, 640.0, 400.0]
+            }]
+        );
+        assert!(places(&c, &m, 1).is_empty());
+    }
+
+    #[test]
     fn a_dry_run_without_a_stop_monitor_keeps_running() {
         use freefall_client_core::safety::Decision;
         use freefall_client_core::transport::{Transport, mem_pair};
         use freefall_client_core::{Client, ClientConfig};
         use std::time::Duration;
 
-        // Wayland without GlobalShortcuts, or a cancelled bind dialog: no monitor.
         for mode in [Mode::DryRun, Mode::Guide] {
             let (client_end, mut brain) = mem_pair();
             let created = r#"{"type":"session.created","id":"e","session":"s_1","ts":1.0,"data":{"session":"s_1","brain":"freefall/0.2"}}"#;

@@ -13,13 +13,13 @@ use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
-use crate::owner;
-use crate::show;
 use crate::media::{self, MediaKind};
+use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::show;
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -47,9 +47,19 @@ pub struct ClientConfig {
 pub enum Note {
     /// An input command is about to post (or to be planned, in dry-run). `at`
     /// is where it acts, in global points, when it has a place.
-    Act { cmd_id: String, line: String, at: Option<[f64; 2]>, dry_run: bool },
+    Act {
+        cmd_id: String,
+        line: String,
+        at: Option<[f64; 2]>,
+        dry_run: bool,
+    },
     /// It finished. `via` is the observed path, or the error.
-    Acted { cmd_id: String, line: String, ok: bool, via: String },
+    Acted {
+        cmd_id: String,
+        line: String,
+        ok: bool,
+        via: String,
+    },
     /// `point` or a drawing, mapped to global points (see [`show::Show::geometry`]).
     Show { cmd_id: String, verb: String, data: Value },
     /// A confirmation waits for the user (ConfirmPolicy::Ask).
@@ -316,7 +326,9 @@ impl<T: Transport> Client<T> {
                     approved: false,
                 },
             )?;
-            self.note(Note::ConfirmGone { confirm_id: r.confirm_id });
+            self.note(Note::ConfirmGone {
+                confirm_id: r.confirm_id,
+            });
         }
         Ok(())
     }
@@ -455,7 +467,9 @@ impl<T: Transport> Client<T> {
                     self.wake = None;
                     self.release_input();
                     for r in std::mem::take(&mut self.pending) {
-                        self.note(Note::ConfirmGone { confirm_id: r.confirm_id });
+                        self.note(Note::ConfirmGone {
+                            confirm_id: r.confirm_id,
+                        });
                     }
                 }
                 self.labels.push(l.label.clone());
@@ -544,7 +558,11 @@ impl<T: Transport> Client<T> {
     }
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
-        let outcome = if show::is_show(&c.line) { self.show(c) } else { self.run(c) };
+        let outcome = if show::is_show(&c.line) {
+            self.show(c)
+        } else {
+            self.run(c)
+        };
         let via = match &outcome {
             Ok(v) => v.get("via").and_then(Value::as_str).unwrap_or("").to_string(),
             Err(e) => e.clone(),
@@ -732,10 +750,17 @@ impl<T: Transport> Client<T> {
                     (Some(_), None) => return Err("bad_command: element line without a table".into()),
                     _ => None,
                 };
-                s.geometry(&m, element).map_err(|e| e.replace("bad_command: ", ""))
+                s.geometry(&m, element)
+                    .map_err(|e| e.replace("bad_command: ", ""))
                     .map_err(|e| format!("bad_command: {e}"))?
             }
-            None if !needs_place => s.geometry(&Mapping { region: [0.0, 0.0, 1.0, 1.0], frame: [1, 1] }, None)?,
+            None if !needs_place => s.geometry(
+                &Mapping {
+                    region: [0.0, 0.0, 1.0, 1.0],
+                    frame: [1, 1],
+                },
+                None,
+            )?,
             None => return Err("no_frame_mapping".into()),
         };
         self.note(Note::Show {
@@ -856,7 +881,9 @@ impl<T: Transport> Client<T> {
                     approved: false,
                 },
             )?;
-            self.note(Note::ConfirmGone { confirm_id: r.confirm_id });
+            self.note(Note::ConfirmGone {
+                confirm_id: r.confirm_id,
+            });
         }
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
