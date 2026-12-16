@@ -6,7 +6,13 @@
 Each event is printed as one JSON line. Exit 0 when --until KIND is seen,
 1 when the wait ends first.
 """
-import argparse, json, os, socket, sys, time
+
+import argparse
+import json
+import os
+import socket
+import sys
+import time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--sock", default=os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "freefall/ui.sock"))
@@ -22,8 +28,11 @@ s = socket.socket(socket.AF_UNIX)
 s.connect(a.sock)
 f = s.makefile("rwb")
 
+
 def send(m):
-    f.write((json.dumps(m) + "\n").encode()); f.flush()
+    f.write((json.dumps(m) + "\n").encode())
+    f.flush()
+
 
 for i, x in enumerate(a.set):
     send({"t": "settings", "set": json.loads(x), "req": f"set{i}"})
@@ -47,6 +56,10 @@ while time.time() < end:
         line, buf = buf.split(b"\n", 1)
         m = json.loads(line)
         print((f"{time.time() - start:6.2f} " if a.ts else "") + json.dumps(m), flush=True)
-        if a.until and m.get("t") == a.until.split(":")[0] and (":" not in a.until or m.get("state") == a.until.split(":")[1]):
+        if (
+            a.until
+            and m.get("t") == a.until.split(":")[0]
+            and (":" not in a.until or m.get("state") == a.until.split(":")[1])
+        ):
             sys.exit(0)
 sys.exit(1 if a.until else 0)

@@ -5,7 +5,9 @@
 
 Use it with FREEFALL_MIC_COMMAND="python3 /path/fake_mic.py FILE.raw".
 """
-import sys, time
+
+import sys
+import time
 
 CHUNK = 1920  # 40 ms
 data = open(sys.argv[1], "rb").read() if len(sys.argv) > 1 else b""
@@ -13,7 +15,7 @@ out = sys.stdout.buffer
 start = time.monotonic()
 n = 0
 while True:
-    part = data[n * CHUNK:(n + 1) * CHUNK]
+    part = data[n * CHUNK : (n + 1) * CHUNK]
     out.write(part.ljust(CHUNK, b"\0"))
     out.flush()
     n += 1
