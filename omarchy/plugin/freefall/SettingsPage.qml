@@ -321,7 +321,7 @@ Item {
           model: [
             { keys: "Super Alt A (hold)", what: "Talk: hold to speak, let go to send" },
             { keys: "Super Ctrl Shift F", what: "Open the command box" },
-            { keys: "Esc", what: "Clear drawings; twice within 1 s stops everything" },
+            { keys: "Esc", what: "Stop speech and clear drawings (in an action, stop the task); twice within 1 s stops everything" },
             { keys: "Return / Esc", what: "Now (after you click the confirmation) / Cancel" }
           ]
           Row {
@@ -354,7 +354,7 @@ Item {
             font.pixelSize: Style.font.caption
             text: 'o.bind_hold("SUPER + ALT + A", "Freefall: start talking", "freefall-omarchy ctl talk on", "Freefall: stop talking and send", "freefall-omarchy ctl talk off")\n'
               + 'o.bind("SUPER + CTRL + SHIFT + F", "Freefall: command box", "freefall-omarchy ctl toggle")\n'
-              + 'o.bind("Escape", nil, "freefall-omarchy ctl esc", { non_consuming = true })'
+              + 'o.bind("Escape", nil, "freefall-omarchy ctl esc", { ignore_mods = true, non_consuming = true })'
           }
         }
         Button {

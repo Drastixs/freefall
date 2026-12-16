@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::plan::Mapping;
-use freefall_client_core::privacy::{CaptureScope, TargetBinding};
-use freefall_client_core::protocol::{BrainEvent, Mode, Point};
+use freefall_client_core::privacy::{CaptureScope, TargetBinding, WindowInfo, private_display};
+use freefall_client_core::protocol::{BrainEvent, DisplayInfo, Mode, Point};
 use freefall_client_core::safety::{ConfirmPolicy, UserEvent, UserEventKind};
 use freefall_client_core::session::{Client, ClientConfig, Note};
 use freefall_client_core::transport::WsTransport;
@@ -50,6 +50,8 @@ pub struct Parts {
     pub backends: Backends,
     /// The app instance Private mode is bound to.
     pub target: Option<TargetBinding>,
+    /// The display to capture (ids start at 1).
+    pub display: u32,
     /// User input the session polls (takeover, stop).
     pub user: Option<UserSource>,
     /// The takeover watcher, kept for the session.
@@ -68,6 +70,31 @@ pub trait Watcher {
 
 /// User input from the OS (pointer takeover); polled by the session.
 pub type UserSource = Box<dyn FnMut() -> Vec<UserEvent>>;
+
+/// The display for a Private session: the one that shows most of the
+/// target's top window, else the focused display, else the first one.
+/// Display ids start at 1 (0 is no display).
+pub fn private_display_id(
+    target: TargetBinding,
+    displays: &[DisplayInfo],
+    windows: &[WindowInfo],
+    focused: Option<u32>,
+) -> u32 {
+    private_display(target, displays, windows)
+        .or(focused.filter(|f| displays.iter().any(|d| d.id == *f)))
+        .or(displays.first().map(|d| d.id))
+        .unwrap_or(1)
+}
+
+/// The pill text for a brain label. The brain says "Listening" (or "Idle")
+/// when it waits for the next request, also when the microphone is off: the
+/// pill then shows the state's own word ("Done", "Error", nothing when idle).
+fn shown_label(brain_label: &str, talking: bool) -> String {
+    match brain_label {
+        "Listening" | "Idle" if !talking => String::new(),
+        l => l.to_string(),
+    }
+}
 
 fn now_s() -> f64 {
     SystemTime::now()
@@ -241,7 +268,7 @@ impl App {
         // 1. The UI.
         loop {
             match self.inbound.try_recv() {
-                Ok(Inbound::Connected) => self.greet(),
+                Ok(Inbound::Connected(id)) => self.greet(id),
                 Ok(Inbound::Msg(m)) => self.on_ui(m),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => std::process::exit(0),
@@ -296,6 +323,7 @@ impl App {
             self.done_at = None;
             if matches!(self.status.buddy, "done" | "error") {
                 self.status.buddy = "idle";
+                self.clear_label();
             }
         }
         self.push_status();
@@ -303,25 +331,26 @@ impl App {
 
     // ---- UI ---------------------------------------------------------------
 
-    fn greet(&mut self) {
-        self.ui.send(
-            &json!({"t": "hello", "version": 1, "daemon": format!("freefall-omarchy/{}", env!("CARGO_PKG_VERSION"))}),
-        );
-        self.sent_status = None;
-        self.push_status();
-        self.send_settings();
-        self.ui.send(&json!({"t": "recent", "items": self.history.items}));
-        self.ui.send(&json!({"t": "keys", "names": self.key_names}));
+    /// The greeting, to the new UI only (omarchy/DESIGN.md: hello, state,
+    /// settings, recent, keys and the open confirm requests). The other UIs
+    /// have all of it already.
+    fn greet(&mut self, id: u64) {
+        let to = |v: &Value| self.ui.send_to(id, v);
+        to(&json!({"t": "hello", "version": 1, "daemon": format!("freefall-omarchy/{}", env!("CARGO_PKG_VERSION"))}));
+        to(&self.status_event());
+        to(&self.settings_event());
+        to(&json!({"t": "recent", "items": self.history.items}));
+        to(&json!({"t": "keys", "names": self.key_names}));
         // A UI that came back (a shell reload) must see the open requests.
         let now = Instant::now();
         for c in &self.confirms {
             let left = c.deadline.saturating_duration_since(now + CONFIRM_GRACE).as_secs_f64();
-            self.ui
-                .send(&json!({"t": "confirm", "id": c.id, "summary": c.summary, "countdown_s": left.max(0.5)}));
+            to(&json!({"t": "confirm", "id": c.id, "summary": c.summary, "countdown_s": left.max(0.5)}));
         }
+        self.ui.ready(id);
     }
 
-    fn send_settings(&self) {
+    fn settings_event(&self) -> Value {
         let mut v = serde_json::to_value(&self.settings).unwrap_or_default();
         if let Some(o) = v.as_object_mut() {
             o.insert("recipients".into(), json!(self.settings.recipients()));
@@ -329,12 +358,16 @@ impl App {
             o.insert("effectiveMode".into(), json!(self.settings.effective_mode()));
             o.insert("demo".into(), json!(self.settings.is_demo()));
         }
-        self.ui.send(&json!({"t": "settings", "settings": v}));
+        json!({"t": "settings", "settings": v})
     }
 
-    fn push_status(&mut self) {
+    fn send_settings(&self) {
+        self.ui.send(&self.settings_event());
+    }
+
+    fn status_event(&self) -> Value {
         let s = &self.status;
-        let v = json!({
+        json!({
             "t": "state",
             "conn": s.conn,
             "mode": self.settings.effective_mode(),
@@ -344,12 +377,22 @@ impl App {
             "sending": self.settings.sending_text(),
             "busy": s.busy || s.mic,
             "mic": s.mic,
-        });
+        })
+    }
+
+    fn push_status(&mut self) {
+        let v = self.status_event();
         let text = v.to_string();
         if self.sent_status.as_deref() != Some(&text) {
             self.ui.send(&v);
             self.sent_status = Some(text);
         }
+    }
+
+    /// No label: the pill shows the word for the state.
+    fn clear_label(&mut self) {
+        self.status.label.clear();
+        self.status.detail.clear();
     }
 
     fn notice(&self, short: &str, full: &str, level: &str) {
@@ -609,7 +652,7 @@ impl App {
         let private = (self.settings.capture_mode == "app" && !self.settings.private_app.is_empty())
             .then(|| self.settings.private_app.clone());
         let parts = (self.platform.open)(mode, private.as_deref())?;
-        let (backends, target, user_source) = (parts.backends, parts.target, parts.user);
+        let (backends, target, user_source, display) = (parts.backends, parts.target, parts.user, parts.display);
         let mut cfg = ClientConfig::new(CLIENT_NAME);
         cfg.mode = mode;
         cfg.drive_consent = self.settings.drive_consent;
@@ -623,7 +666,7 @@ impl App {
             cfg.scope = CaptureScope::Private {
                 name: name.clone(),
                 binding: t,
-                display: 0,
+                display,
             };
         }
         let mut client = Client::new(cfg, transport, backends);
@@ -774,7 +817,7 @@ impl App {
     fn on_brain(&mut self, ev: BrainEvent) {
         match ev {
             BrainEvent::Label(l) => {
-                self.status.label = l.label.clone();
+                self.status.label = shown_label(&l.label, self.talking);
                 self.status.detail = l.detail.clone().unwrap_or_default();
                 let waiting = !self.confirms.is_empty();
                 self.status.buddy = match l.label.as_str() {
@@ -808,6 +851,7 @@ impl App {
                 self.ui.send(&json!({"t": "answer", "text": full, "problem": true}));
                 self.status.buddy = "error";
                 self.status.busy = false;
+                self.clear_label();
                 self.done_at = Some(Instant::now());
             }
             BrainEvent::TaskUpdated(t) => {
@@ -849,6 +893,9 @@ impl App {
                             k.title = t.title.clone();
                         }
                         self.finish_task(state);
+                        // The last label ("Working") is old now: the pill
+                        // shows the state's own word ("Done").
+                        self.clear_label();
                         if state == "done" && self.status.buddy != "error" {
                             self.status.buddy = "done";
                             self.done_at = Some(Instant::now());
@@ -1009,6 +1056,7 @@ impl App {
         } else {
             self.queued.push((TEXT_EVENT.into(), data));
         }
+        self.clear_label(); // not the last task's "Paused" or "Working"
         self.status.buddy = "thinking";
         self.status.busy = true;
         Ok(())
@@ -1093,6 +1141,7 @@ impl App {
         } else if self.starting.is_some() {
             self.end_pending = Some(pointer);
         }
+        self.clear_label(); // not "Listening": the microphone is off
         self.status.buddy = "thinking";
         self.status.busy = true;
         Ok(())
@@ -1439,6 +1488,46 @@ mod tests {
             show_event("c", "clear", &json!({}), false).unwrap(),
             json!({"t": "clear"})
         );
+    }
+
+    #[test]
+    fn private_display_ids_start_at_one() {
+        let app = TargetBinding { pid: 7, start_time: 1 };
+        let other = TargetBinding { pid: 8, start_time: 1 };
+        let display = |id, x| DisplayInfo {
+            id,
+            width_pt: 1920.0,
+            height_pt: 1080.0,
+            scale: 1.0,
+            origin: [x, 0.0],
+        };
+        let win = |owner, x| WindowInfo {
+            owner,
+            rect: [x, 100.0, 800.0, 600.0],
+            on_screen: true,
+        };
+        let one = [display(1, 0.0)];
+        let two = [display(1, 0.0), display(2, 1920.0)];
+        // One display: 1, never 0 (0 is "unknown display" for every frame).
+        assert_eq!(private_display_id(app, &one, &[win(app, 10.0)], None), 1);
+        // The display that shows the target's window.
+        assert_eq!(
+            private_display_id(app, &two, &[win(other, 10.0), win(app, 2000.0)], Some(1)),
+            2
+        );
+        // No window of the target yet: the focused display, then the first.
+        assert_eq!(private_display_id(app, &two, &[win(other, 10.0)], Some(2)), 2);
+        assert_eq!(private_display_id(app, &two, &[], Some(9)), 1);
+        assert_eq!(private_display_id(app, &[], &[], None), 1);
+    }
+
+    #[test]
+    fn the_idle_label_is_not_listening_when_the_mic_is_off() {
+        assert_eq!(shown_label("Listening", false), "");
+        assert_eq!(shown_label("Idle", false), "");
+        assert_eq!(shown_label("Listening", true), "Listening");
+        assert_eq!(shown_label("Thinking", false), "Thinking");
+        assert_eq!(shown_label("Paused", false), "Paused");
     }
 
     #[test]

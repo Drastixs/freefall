@@ -16,7 +16,7 @@ or other Wayland compositors.
  │  settings, history, onboard  │                 │  AT-SPI, mic (parecord)      │             └──────────────┘
  └──────────────────────────────┘                 └──────────────────────────────┘
         ^ Hyprland binds: hold SUPER+ALT+A to talk, SUPER+CTRL+SHIFT+F opens the box,
-          Escape (non-consuming) -> `freefall-omarchy ctl esc`
+          Escape with any modifiers (non-consuming) -> `freefall-omarchy ctl esc`
 ```
 
 - **Brain**: unchanged Python (`freefall serve`). The daemon starts it with an
@@ -42,7 +42,7 @@ or other Wayland compositors.
 | Pointer input | `zwlr_virtual_pointer_manager_v1` (absolute motion in global layout space) |
 | Keyboard input | `zwp_virtual_keyboard_manager_v1` with a keymap made for the keysyms needed |
 | Element actions | AT-SPI over D-Bus (existing `atspi` modules), window-relative coordinates |
-| Esc twice | a non-consuming Hyprland bind on Escape runs `freefall-omarchy ctl esc` |
+| Esc twice | a non-consuming Hyprland bind on Escape that ignores modifiers (`ignore_mods`, so it works while the agent or the user holds Shift, Ctrl, Alt or Super) runs `freefall-omarchy ctl esc` |
 | Takeover | the pointer moves where the agent did not move it (IPC `cursorpos`, 20 Hz while busy) |
 | Open an app | `open "Name"`: a desktop entry by name, run with `uwsm app --` |
 | Microphone | `parecord --raw --format=s16le --rate=24000 --channels=1` (PipeWire Pulse) |
@@ -56,7 +56,12 @@ All coordinates on the wire to the UI are Hyprland global layout coordinates
 Unix stream socket `$XDG_RUNTIME_DIR/freefall/ui.sock`, mode 0600. One JSON
 object per line, UTF-8, both ways. Each object has `t` (the type). Unknown
 types and unknown fields are ignored by both sides. On connect, the daemon
-sends `hello`, then `state`, `settings` and `recent`.
+sends `hello`, then `state`, `settings`, `recent`, `keys` and the open
+`confirm` requests, to that connection only. A connection whose first line
+has `"ctl": true` (`freefall-omarchy ctl`) is not a UI: it gets no greeting
+and no events. Each UI has a queue of 1024 lines and its own writer; a UI
+that lets the queue fill, or blocks one write for 10 s, is closed in both
+directions, so it sees the close and connects again.
 
 ### Daemon to UI
 
@@ -105,7 +110,7 @@ A UI draws the shapes it knows and ignores the others.
 | `ask` | `text` | a typed request |
 | `talk` | `on` (bool) | push-to-talk down / up |
 | `stop` | | stop everything (same as Esc twice) |
-| `esc` | | one Esc press (two within 1 s = stop) |
+| `esc` | | one Esc press: `hush` and `clear` to the UIs; while the agent acts (commands queued or input held, not in Background or Guide) it also stops the task, as any user input does (the macOS app does the same); two within 1 s = stop |
 | `confirm` | `id`, `approved` (bool) | answer a confirmation |
 | `mode` | `mode` | change the mode (closes the session) |
 | `settings` | `set` (partial settings object) | change settings |

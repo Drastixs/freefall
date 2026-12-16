@@ -39,6 +39,7 @@ fn open_fake(_mode: Mode, private: Option<&str>) -> Result<Parts, String> {
     Ok(Parts {
         backends,
         target: None,
+        display: 1,
         user: None,
         watcher: None,
     })
@@ -66,9 +67,29 @@ fn open_hyprland(mode: Mode, private: Option<&str>) -> Result<Parts, String> {
     };
     let real = freefall_linux::hyprland_backends_with(mode, private, &options)?;
     let monitor = freefall_linux::require_monitor(mode, real.monitor)?;
+    // Private mode: the display that shows the target's window, else the
+    // focused one. Display ids start at 1, in Hyprland's monitor order.
+    let display = match real.target {
+        Some(target) => {
+            let focused = freefall_linux::hypr::monitors().ok().and_then(|m| {
+                freefall_linux::capture::ordered(m)
+                    .iter()
+                    .position(|m| m.focused)
+                    .map(|i| i as u32 + 1)
+            });
+            app::private_display_id(
+                target,
+                &real.backends.capture.displays(),
+                &real.backends.capture.windows(),
+                focused,
+            )
+        }
+        None => 1,
+    };
     Ok(Parts {
         backends: real.backends,
         target: real.target,
+        display,
         user: Some(freefall_linux::user_monitor(monitor)),
         watcher: real.takeover.map(|t| Box::new(HyprWatcher(t)) as Box<dyn Watcher>),
     })

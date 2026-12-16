@@ -8,6 +8,8 @@
 #   2. Builds freefall-omarchy (or copies --binary) to ~/.local/bin.
 #   3. Makes the brain's Python environment in ~/.local/share/freefall/venv.
 #   4. Downloads the on-device speech model (about 670 MB) unless --no-speech.
+#      The speech packages are always installed, so a later run without
+#      --no-speech only downloads the model.
 #   5. Installs the shell plugin and enables it.
 #   6. Adds the key binds (~/.config/hypr/freefall.lua) and a systemd user unit.
 #
@@ -27,7 +29,7 @@ while [ $# -gt 0 ]; do
     --binary) binary=$2; shift 2 ;;
     --no-speech) speech=0; shift ;;
     --no-start) start=0; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -70,9 +72,9 @@ if [ ! -x "$DATA/venv/bin/python" ] || ! "$DATA/venv/bin/python" -c "import sys;
   rm -rf "$DATA/venv"
   uv venv --quiet --python "$PYTHON_VERSION" "$DATA/venv"
 fi
-extra=""
-[ "$speech" = 1 ] && extra="[local-stt]"
-uv pip install --quiet --python "$DATA/venv/bin/python" --reinstall-package freefall "$ROOT$extra"
+# The speech packages (local-stt) are always installed: --no-speech skips
+# only the model download.
+uv pip install --quiet --python "$DATA/venv/bin/python" --reinstall-package freefall "$ROOT[local-stt]"
 
 # --- 4. The speech model -----------------------------------------------------
 if [ "$speech" = 1 ]; then
@@ -124,6 +126,6 @@ cat <<EOF
 Freefall is installed.
   Hold SUPER+ALT+A to talk. Release to send.
   SUPER+CTRL+SHIFT+F opens the command box.
-  Esc twice stops all input.
+  Esc stops the speech and the drawings. Esc twice stops all work.
 Open the Freefall settings to set the model endpoints and API keys.
 EOF

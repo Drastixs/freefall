@@ -48,7 +48,7 @@ The installer does these steps. It changes files in your home folder only, but i
 | Option | What it does |
 |---|---|
 | `--binary PATH` | Use this daemon binary. Do not build it (and do not install rust). |
-| `--no-speech` | Do not download the speech model. |
+| `--no-speech` | Do not download the speech model. The speech packages are installed. To get the model later, run `omarchy/install.sh` again without this option. |
 | `--no-start` | Do not start the service. |
 
 To update, pull the repository and run `omarchy/install.sh` again.
@@ -61,7 +61,8 @@ To remove Freefall, run `omarchy/uninstall.sh`. It removes the files, the key bi
 |---|---|
 | Hold **Super + Alt + A** | Talk. Release the key when you stop. |
 | **Super + Ctrl + Shift + F** | Show or hide the Freefall panel. |
-| **Esc** two times in one second | Stop all work. Held keys and buttons are released. |
+| **Esc** | Stop the speech and clear the drawings. If Freefall is in an action, the task also stops (as with any input from you). |
+| **Esc** two times in one second | Stop all work and end the session. Held keys and buttons are released. |
 
 You can also type a request in the panel. The panel shows the steps, the answers and the confirmation cards.
 
@@ -122,7 +123,7 @@ To let Freefall click and type, use Drive.
 
 ## Safety
 
-- **Esc two times stops all work.** Freefall releases all held keys and buttons.
+- **Esc two times stops all work.** Freefall releases all held keys and buttons. Esc works also when you or Freefall hold Shift, Ctrl, Alt or Super. One Esc stops the speech and clears the drawings; during an action, it also stops the task.
 - **Your input wins.** If you move the mouse or type while Freefall acts, it stops.
 - **It asks first.** Before Freefall sends a message, deletes, pays or enters a password, it shows a card. If you do not answer, the answer is "no".
 - **No telemetry.** Logs stay on your computer, in `~/.local/state/freefall`.

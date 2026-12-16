@@ -7,6 +7,42 @@ pub const LIMIT: usize = 40;
 
 pub const RECONNECTED: &str = "Freefall is connected to the brain again. A task that was running when the connection dropped was stopped; ask again to run it.";
 
+/// No screen frame came to the brain. The brain's own text is for the Mac app.
+pub const NO_FRAMES: &str = "Freefall got no screen frames. In Private mode, show a window of the shared app. Make sure that the display is on, then try again.";
+/// The speech packages are not in the brain's Python environment.
+pub const NO_SPEECH_RUNTIME: &str = "The on-device speech parts are not installed. Run omarchy/install.sh again in the Freefall folder. You can still type.";
+/// The speech model is not downloaded.
+pub const NO_SPEECH_MODEL: &str = "The on-device speech model is not downloaded. Run omarchy/install.sh in the Freefall folder, without --no-speech. You can still type.";
+
+/// The brain writes some texts for the Mac app or for a developer checkout
+/// (a pip command, "Screen Recording permission"). On Omarchy, give the
+/// Omarchy words and the short line for them.
+/// Only the brain's own phrases match, so a provider error that only uses
+/// the same words keeps its text. The original goes to the journal.
+pub fn for_omarchy(message: &str) -> Option<(&'static str, &'static str)> {
+    let lower = message.to_lowercase();
+    let found = if lower.contains("(screen recording permission?")
+        || lower.contains("freefall needs screen recording to act")
+    {
+        Some(("No screen frames", NO_FRAMES))
+    } else if lower.contains("on-device speech needs python")
+        || lower.contains("on-device speech is not part of this brain")
+    {
+        Some(("Speech is not installed", NO_SPEECH_RUNTIME))
+    } else if lower.contains("run: freefall speech-model install") {
+        Some(("Speech model not downloaded", NO_SPEECH_MODEL))
+    } else {
+        None
+    };
+    if found.is_some() {
+        eprintln!(
+            "freefall-omarchy: brain error shown with Omarchy words: {}",
+            message.trim()
+        );
+    }
+    found
+}
+
 /// One line within `LIMIT` characters: whole words, then "…".
 pub fn fit(text: &str) -> String {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -45,6 +81,9 @@ pub fn short(text: &str, n: usize) -> String {
 
 /// A plain short line and the full reason for an `error` event.
 pub fn error(code: &str, message: &str) -> (String, String) {
+    if let Some((short, full)) = for_omarchy(message) {
+        return (short.to_string(), full.to_string());
+    }
     let msg = message.trim();
     if !msg.is_empty() && msg.chars().count() <= LIMIT {
         return (msg.to_string(), msg.to_string());
@@ -189,6 +228,34 @@ mod tests {
             "The model refused the key"
         );
         assert_eq!(error("model", "short one").0, "short one");
+    }
+
+    #[test]
+    fn brain_texts_for_the_mac_or_pip_get_omarchy_words() {
+        // src/freefall/brain/loop.py (no frames) through failure_message.
+        let (short, full) = error(
+            "error",
+            "Task failed: no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
+        );
+        assert_eq!((short.as_str(), full.as_str()), ("No screen frames", NO_FRAMES));
+        assert!(short.chars().count() <= LIMIT);
+        // src/freefall/audio/local_speech.py: NO_RUNTIME, UNSUPPORTED, and the missing model.
+        let (_, full) = error(
+            "audio",
+            "On-device speech is not part of this brain (the local-stt extra). With Python 3.12 or 3.13, run in the Freefall folder: .venv/bin/python -m pip install -e '.[local-stt]'",
+        );
+        assert_eq!(full, NO_SPEECH_RUNTIME);
+        let (_, full) = error(
+            "audio",
+            "The speech model parakeet:v3 is not downloaded. Download it in Settings > Voice, or run: freefall speech-model install parakeet:v3",
+        );
+        assert_eq!(full, NO_SPEECH_MODEL);
+        for t in [NO_FRAMES, NO_SPEECH_RUNTIME, NO_SPEECH_MODEL] {
+            assert!(!t.contains("pip") && !t.contains("Mac"));
+        }
+        // A provider error that only uses the same words keeps its own text.
+        let echo = "HTTP 400: cannot start a screen recording of the local-stt page";
+        assert_eq!(for_omarchy(echo), None);
     }
 
     #[test]

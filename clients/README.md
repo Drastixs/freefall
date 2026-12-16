@@ -48,7 +48,7 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
 | Drive mode | `wl-virtual`: the wlr virtual pointer (absolute motion over the layout, buttons, wheel) and the virtual keyboard with a keymap compiled from the user's own layout (`xkbcli compile-keymap`, 3 s deadline), so keys are the user's keycodes and Omarchy binds are never hit by accident; characters the layout lacks go on free keycodes; every key and button sent down is sent up at the end, on drop and after any failure, with no IPC on that path |
 | Drive mode, Private | a pointer event must land on an uncovered target window (a button or wheel with no move first is checked at `j/cursorpos`); keys only while the target is `j/activewindow` and no mapped layer has keyboard interactivity (a launcher, a menu, or Freefall's overlay: the error names `freefall-overlay`) |
 | Takeover | reads `j/cursorpos` 20 times a second; motion that is not one of the agent's recent moves is the user's (three moves in 0.25 s take over) |
-| Esc twice | the daemon binds Esc in Hyprland and calls `Takeover::esc()`; Esc the agent typed is ignored |
+| Esc twice | the daemon binds Esc in Hyprland (any modifiers, non-consuming) and calls `Takeover::esc()`; Esc the agent typed is ignored |
 
 Background mode needs the stop monitor (the pointer watcher): without
 Hyprland it does not start. The headless binary stops with Ctrl+C; the
