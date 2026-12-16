@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
+use crate::owner;
+use crate::show;
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
@@ -31,7 +33,35 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// More capabilities to offer (e.g. `draw` for a client with an overlay).
+    pub extra_capabilities: Vec<String>,
+    /// The owner token of a brain this client started (FREEFALL_OWNER_TOKEN):
+    /// the session proves it and checks the brain's proof back.
+    pub owner_token: Option<String>,
+    /// Some(false): ask an owned brain to skip confirmations.
+    pub confirmations: Option<bool>,
 }
+
+/// What the session tells a client with UI, as it happens.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Note {
+    /// An input command is about to post (or to be planned, in dry-run). `at`
+    /// is where it acts, in global points, when it has a place.
+    Act { cmd_id: String, line: String, at: Option<[f64; 2]>, dry_run: bool },
+    /// It finished. `via` is the observed path, or the error.
+    Acted { cmd_id: String, line: String, ok: bool, via: String },
+    /// `point` or a drawing, mapped to global points (see [`show::Show::geometry`]).
+    Show { cmd_id: String, verb: String, data: Value },
+    /// A confirmation waits for the user (ConfirmPolicy::Ask).
+    Confirm(ConfirmRequest),
+    /// The session stopped or answered a confirmation itself.
+    ConfirmGone { confirm_id: String },
+}
+
+/// Called for every [`Note`], in order, while the session runs.
+pub type NoteHook = Box<dyn FnMut(Note)>;
+/// `open "name"`: start or focus an app, or open a folder. Err is the reason.
+pub type Opener = Box<dyn FnMut(&str) -> Result<(), String>>;
 
 impl ClientConfig {
     pub fn new(client_name: &str) -> Self {
@@ -42,6 +72,9 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            extra_capabilities: Vec::new(),
+            owner_token: None,
+            confirmations: None,
         }
     }
 }
@@ -77,6 +110,14 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    notes: Option<NoteHook>,
+    opener: Option<Opener>,
+    /// Confirmations waiting for the user (ConfirmPolicy::Ask).
+    pub pending: Vec<ConfirmRequest>,
+    audio_seq: u32,
+    owner_nonce: Option<String>,
+    /// The brain proved it knows our owner token.
+    pub owned: bool,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -106,6 +147,12 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            notes: None,
+            opener: None,
+            pending: Vec::new(),
+            audio_seq: 0,
+            owner_nonce: None,
+            owned: false,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -145,6 +192,17 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        capabilities.extend(self.cfg.extra_capabilities.iter().cloned());
+        let (owner_nonce, owner_proof) = match &self.cfg.owner_token {
+            Some(token) => {
+                let nonce = owner::nonce()?;
+                let proof = owner::proof(token, owner::APP_ROLE, &nonce);
+                self.owner_nonce = Some(nonce.clone());
+                (Some(nonce), Some(proof))
+            }
+            None => (None, None),
+        };
+        let capture = Some(if target_app.is_some() { "app" } else { "screen" }.to_string());
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -167,11 +225,22 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            capture,
+            confirmations: self.cfg.confirmations,
+            owner_nonce,
+            owner_proof,
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
+                if let (Some(token), Some(nonce)) = (&self.cfg.owner_token, &self.owner_nonce) {
+                    let want = owner::proof(token, owner::BRAIN_ROLE, nonce);
+                    match &c.owner_proof {
+                        Some(got) if owner::same(got, &want) => self.owned = true,
+                        _ => return Err("Another program answered as the brain".into()),
+                    }
+                }
                 return Ok(c);
             }
         }
@@ -180,6 +249,81 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Any client event the session has no method for (`task.finish`,
+    /// `answer.insert`, `memory.set`, `draw.event`, ...).
+    pub fn send_event(&mut self, kind: &str, data: &Value) -> Result<(), String> {
+        self.send(kind, data)
+    }
+
+    /// One chunk of push-to-talk audio: PCM16 LE, 24 kHz, mono.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.audio_seq += 1;
+        let bytes = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(bytes)
+    }
+
+    /// The talk key went up: the brain transcribes what it got.
+    pub fn end_audio(&mut self, pointer: Option<Point>) -> Result<(), String> {
+        let data = match pointer {
+            Some(p) => json!({ "pointer": p }),
+            None => json!({}),
+        };
+        self.send(ev::INPUT_AUDIO_END, &data)
+    }
+
+    pub fn set_note_hook(&mut self, hook: NoteHook) {
+        self.notes = Some(hook);
+    }
+
+    pub fn set_opener(&mut self, opener: Opener) {
+        self.opener = Some(opener);
+    }
+
+    fn note(&mut self, n: Note) {
+        if let Some(hook) = self.notes.as_mut() {
+            hook(n);
+        }
+    }
+
+    /// The user's answer to a confirmation that waits (ConfirmPolicy::Ask).
+    /// Unknown ids are ignored: the request already ended.
+    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<bool, String> {
+        let Some(i) = self.pending.iter().position(|r| r.confirm_id == confirm_id) else {
+            return Ok(false);
+        };
+        self.pending.remove(i);
+        let approved = approved && !self.stopped;
+        self.log.push(format!("confirm {approved:?} by the user"));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: confirm_id.to_string(),
+                approved,
+            },
+        )?;
+        Ok(true)
+    }
+
+    /// Answer no to every waiting confirmation (stop, task end).
+    pub fn deny_pending(&mut self) -> Result<(), String> {
+        for r in std::mem::take(&mut self.pending) {
+            self.send(
+                ev::CONFIRM_REPLY,
+                &ConfirmReply {
+                    confirm_id: r.confirm_id.clone(),
+                    approved: false,
+                },
+            )?;
+            self.note(Note::ConfirmGone { confirm_id: r.confirm_id });
+        }
+        Ok(())
+    }
+
+    /// The latest frame's mapping (frame pixels to global points).
+    pub fn last_mapping(&self) -> Option<Mapping> {
+        self.frames.back().map(|(_, m)| *m)
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -310,6 +454,9 @@ impl<T: Transport> Client<T> {
                     self.queue.clear();
                     self.wake = None;
                     self.release_input();
+                    for r in std::mem::take(&mut self.pending) {
+                        self.note(Note::ConfirmGone { confirm_id: r.confirm_id });
+                    }
                 }
                 self.labels.push(l.label.clone());
             }
@@ -318,6 +465,10 @@ impl<T: Transport> Client<T> {
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                self.pending.push(r.clone());
+                self.note(Note::Confirm(r.clone()));
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -353,7 +504,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) | BrainEvent::Data(..) => {}
         }
         Ok(())
     }
@@ -393,7 +544,17 @@ impl<T: Transport> Client<T> {
     }
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
-        let outcome = self.run(c);
+        let outcome = if show::is_show(&c.line) { self.show(c) } else { self.run(c) };
+        let via = match &outcome {
+            Ok(v) => v.get("via").and_then(Value::as_str).unwrap_or("").to_string(),
+            Err(e) => e.clone(),
+        };
+        self.note(Note::Acted {
+            cmd_id: c.cmd_id.clone(),
+            line: c.line.clone(),
+            ok: outcome.is_ok(),
+            via,
+        });
         let at = self.now();
         match outcome {
             Ok(observed) => CommandResult {
@@ -435,7 +596,14 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
         if let Line::Open { target } = &line {
-            return self.open(target);
+            let target = target.clone();
+            self.note(Note::Act {
+                cmd_id: c.cmd_id.clone(),
+                line: c.line.clone(),
+                at: None,
+                dry_run: self.cfg.mode == Mode::DryRun,
+            });
+            return self.open(&target);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -445,6 +613,16 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        let at = line
+            .point()
+            .and_then(|(x, y)| mapping.to_global(x, y).ok())
+            .map(|(x, y)| [x, y]);
+        self.note(Note::Act {
+            cmd_id: c.cmd_id.clone(),
+            line: c.line.clone(),
+            at,
+            dry_run: self.cfg.mode == Mode::DryRun,
+        });
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -515,7 +693,7 @@ impl<T: Transport> Client<T> {
     /// `open "name"`: no input events. A session with a target app opens only
     /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
     /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -525,7 +703,47 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        match self.opener.as_mut() {
+            Some(open) => open(name).map(|()| json!({ "via": "open" })),
+            None => Err("bad_command: this client cannot open apps or folders yet".into()),
+        }
+    }
+
+    /// `point` and the drawing lines: nothing is posted; the UI shows them.
+    fn show(&mut self, c: &WireCommand) -> Result<Value, String> {
+        if self.stopped {
+            return Err("bad_command: stopped by the user".into());
+        }
+        let s = show::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        let seq = c.frame_seq.or(c.seq);
+        let mapping = match seq {
+            Some(seq) => self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m),
+            None => self.frames.back().map(|(_, m)| *m),
+        };
+        let needs_place = !matches!(s.verb.as_str(), "clear" | "answer") && !(s.verb == "erase" && s.id.is_some());
+        let data = match mapping {
+            Some(m) => {
+                let element = match (s.element, &c.element) {
+                    (Some(n), Some(r)) => {
+                        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+                        let el = table.iter().find(|e| e.n == Some(n)).ok_or("stale_target")?;
+                        Some([el.x as f64, el.y as f64, el.w as f64, el.h as f64])
+                    }
+                    (Some(_), None) => return Err("bad_command: element line without a table".into()),
+                    _ => None,
+                };
+                s.geometry(&m, element).map_err(|e| e.replace("bad_command: ", ""))
+                    .map_err(|e| format!("bad_command: {e}"))?
+            }
+            None if !needs_place => s.geometry(&Mapping { region: [0.0, 0.0, 1.0, 1.0], frame: [1, 1] }, None)?,
+            None => return Err("no_frame_mapping".into()),
+        };
+        self.note(Note::Show {
+            cmd_id: c.cmd_id.clone(),
+            verb: s.verb.clone(),
+            data,
+        });
+        Ok(json!({ "via": "overlay" }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -587,6 +805,16 @@ impl<T: Transport> Client<T> {
             );
         }
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
+        let at = m
+            .to_global(current.x + current.w / 2, current.y + current.h / 2)
+            .ok()
+            .map(|(x, y)| [x, y]);
+        self.note(Note::Act {
+            cmd_id: c.cmd_id.clone(),
+            line: c.line.clone(),
+            at,
+            dry_run: self.cfg.mode == Mode::DryRun,
+        });
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
                 AxAction::Press => "press",
@@ -620,6 +848,16 @@ impl<T: Transport> Client<T> {
         };
         let released = self.release_input();
         self.wake = None;
+        for r in std::mem::take(&mut self.pending) {
+            self.send(
+                ev::CONFIRM_REPLY,
+                &ConfirmReply {
+                    confirm_id: r.confirm_id.clone(),
+                    approved: false,
+                },
+            )?;
+            self.note(Note::ConfirmGone { confirm_id: r.confirm_id });
+        }
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
