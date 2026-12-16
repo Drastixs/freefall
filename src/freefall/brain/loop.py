@@ -440,6 +440,11 @@ class Brain:
         # Planner replies in a row that the token limit cut with a line lost
         # (_note_cut): the second one ends the run.
         self._cut_turns = 0
+        # This run sent an action line (any verdict), and this run answered
+        # (say, answer): a done after an answer and no action has nothing on
+        # screen to verify (_run).
+        self._run_acted = False
+        self._run_answered = False
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1260,9 +1265,11 @@ class Brain:
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
+            self._run_answered = True
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
+            self._run_answered = True
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
@@ -1687,6 +1694,8 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment, plan)
+                if cmd.verb in MUTATING:
+                    self._run_acted = True
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
@@ -2194,6 +2203,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._run_acted = self._run_answered = False
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2326,6 +2336,14 @@ class Brain:
                 # answers with a new request.
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
+                break
+            if self._done_summary is not None and self._run_answered and not self._run_acted:
+                # A question, answered: the run wrote say or answer and sent
+                # no action. Nothing on screen shows an answer, so step_done
+                # cannot confirm it (it said p=0.03 for "What app is open?"
+                # and every turn wrote the same answer again).
+                self._log("done_check", ok=True, reason="answer only: nothing to verify")
+                result.status, result.summary = "done", self._done_summary
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
