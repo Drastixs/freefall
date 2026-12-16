@@ -1,20 +1,21 @@
-//! The XKB keymap the virtual keyboard uploads, made for the keysyms it
-//! needs (as `wtype` does): every keysym gets its own keycode with one
-//! level, so any Unicode character types without Shift or a layout, and a
-//! held modifier is seen by the app as that modifier (ctrl+shift+c is
-//! Control, Shift and `c`).
+//! The XKB keymap the virtual keyboard uploads.
 //!
-//! The base map holds the modifiers, the named keys, F1 to F12 and printable
-//! ASCII, in a fixed order, so their keycodes never change. Other characters
-//! are added when text needs them; past [`MAX_CODES`] the map starts again
-//! from the base. Pure, so it is tested on any OS.
+//! Hyprland reads a virtual keyboard's keycodes through the user's own
+//! layout when it matches its binds, whatever keymap the keyboard uploads.
+//! A keymap that gives keysyms arbitrary keycodes (as `wtype` does) makes
+//! Hyprland see other keys: on Omarchy, `l` became XF86PowerOff (the power
+//! menu) and `Ω` XF86Calculator. So the keymap here is the user's layout,
+//! compiled by `xkbcli compile-keymap` (libxkbcommon), and every keysym that
+//! layout has is typed with its own keycode (with Shift for the second
+//! level): the app and Hyprland see the same key a person would press.
+//!
+//! Characters the layout does not have go on keycodes the layout leaves
+//! without symbols (one level each); when there are more than free codes,
+//! the oldest ones are given up and the map is uploaded again.
+//!
+//! Pure, so it is tested on any OS (`fixtures/xkb/us.xkb`).
 
-use crate::keysyms;
-
-/// XKB keycodes are evdev codes plus 8; the first one used is 9 (evdev 1).
-pub const FIRST_XKB: u32 = 9;
-/// XWayland apps see at most keycode 255.
-pub const MAX_CODES: usize = (255 - FIRST_XKB + 1) as usize;
+use std::collections::HashMap;
 
 /// wl_keyboard modifier bits in the "complete" XKB compatibility map.
 pub const SHIFT: u32 = 1;
@@ -34,110 +35,292 @@ pub const MODIFIER_BITS: [(u32, u32); 8] = [
     (0xffec, MOD4),
 ];
 
+pub const SHIFT_L: u32 = 0xffe1;
+
+/// XWayland apps see keycodes up to 255 only.
+pub const MAX_XKB_CODE: u32 = 255;
+
 pub fn modifier_bit(keysym: u32) -> u32 {
     MODIFIER_BITS.iter().find(|(k, _)| *k == keysym).map_or(0, |(_, b)| *b)
 }
 
-fn base() -> Vec<u32> {
-    let mut out: Vec<u32> = MODIFIER_BITS.iter().map(|(k, _)| *k).collect();
-    for sym in keysyms::named_keysyms().chain(0xffbe..=0xffc9).chain(0x20..=0x7e) {
-        if !out.contains(&sym) {
-            out.push(sym);
-        }
+const PUNCTUATION: &[(&str, char)] = &[
+    ("space", ' '),
+    ("exclam", '!'),
+    ("quotedbl", '"'),
+    ("numbersign", '#'),
+    ("dollar", '$'),
+    ("percent", '%'),
+    ("ampersand", '&'),
+    ("apostrophe", '\''),
+    ("parenleft", '('),
+    ("parenright", ')'),
+    ("asterisk", '*'),
+    ("plus", '+'),
+    ("comma", ','),
+    ("minus", '-'),
+    ("period", '.'),
+    ("slash", '/'),
+    ("colon", ':'),
+    ("semicolon", ';'),
+    ("less", '<'),
+    ("equal", '='),
+    ("greater", '>'),
+    ("question", '?'),
+    ("at", '@'),
+    ("bracketleft", '['),
+    ("backslash", '\\'),
+    ("bracketright", ']'),
+    ("asciicircum", '^'),
+    ("underscore", '_'),
+    ("grave", '`'),
+    ("braceleft", '{'),
+    ("bar", '|'),
+    ("braceright", '}'),
+    ("asciitilde", '~'),
+];
+
+const NAMED: &[(&str, u32)] = &[
+    ("BackSpace", 0xff08),
+    ("Tab", 0xff09),
+    ("Return", 0xff0d),
+    ("Escape", 0xff1b),
+    ("Delete", 0xffff),
+    ("Home", 0xff50),
+    ("Left", 0xff51),
+    ("Up", 0xff52),
+    ("Right", 0xff53),
+    ("Down", 0xff54),
+    ("Prior", 0xff55),
+    ("Next", 0xff56),
+    ("End", 0xff57),
+    ("Insert", 0xff63),
+    ("Help", 0xff6a),
+    ("Caps_Lock", 0xffe5),
+    ("Shift_L", 0xffe1),
+    ("Shift_R", 0xffe2),
+    ("Control_L", 0xffe3),
+    ("Control_R", 0xffe4),
+    ("Alt_L", 0xffe9),
+    ("Alt_R", 0xffea),
+    ("Super_L", 0xffeb),
+    ("Super_R", 0xffec),
+    ("XF86AudioLowerVolume", 0x1008ff11),
+    ("XF86AudioMute", 0x1008ff12),
+    ("XF86AudioRaiseVolume", 0x1008ff13),
+];
+
+/// A keysym name from a compiled keymap to its value, for the names the
+/// client types: ASCII, the named keys, F1 to F12, `Uxxxx` and hex. Other
+/// names are unknown here (their characters use a free keycode instead).
+pub fn keysym_value(name: &str) -> Option<u32> {
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && c.is_ascii_alphanumeric()
+    {
+        return Some(c as u32);
     }
-    out
+    if let Some((_, c)) = PUNCTUATION.iter().find(|(n, _)| *n == name) {
+        return Some(*c as u32);
+    }
+    if let Some((_, v)) = NAMED.iter().find(|(n, _)| *n == name) {
+        return Some(*v);
+    }
+    if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<u32>().ok())
+        && (1..=12).contains(&n)
+    {
+        return Some(0xffbe + n - 1);
+    }
+    if let Some(hex) = name.strip_prefix("0x") {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    if let Some(hex) = name.strip_prefix('U')
+        && hex.len() >= 4
+        && let Ok(cp) = u32::from_str_radix(hex, 16)
+    {
+        return Some(0x0100_0000 + cp);
+    }
+    None
+}
+
+/// How to type one keysym: an evdev code (`zwp_virtual_keyboard_v1.key`),
+/// with Shift held for the layout's second level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stroke {
+    pub code: u32,
+    pub shift: bool,
+}
+
+/// A compiled keymap: what each keycode types, and the codes left free.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    text: String,
+    /// Keysym to (xkb keycode, level 0 or 1): the first level wins, then the
+    /// lowest code.
+    strokes: HashMap<u32, (u32, u8)>,
+    /// Named keycodes up to 255 with no symbols, lowest first.
+    free: Vec<(u32, String)>,
+}
+
+/// A section of a compiled keymap: from its head to the first line that is
+/// exactly "};".
+fn section<'a>(text: &'a str, head: &str) -> Option<&'a str> {
+    let start = text.find(head)?;
+    let rest = &text[start..];
+    let end = rest.find("\n};").map(|e| e + 3)?;
+    Some(&rest[..end])
+}
+
+impl Layout {
+    /// Parse `xkbcli compile-keymap` output.
+    pub fn parse(text: &str) -> Result<Layout, String> {
+        let keycodes = section(text, "xkb_keycodes").ok_or("keymap: no xkb_keycodes")?;
+        let symbols = section(text, "xkb_symbols").ok_or("keymap: no xkb_symbols")?;
+        let mut codes: HashMap<String, u32> = HashMap::new();
+        let mut aliases: HashMap<String, String> = HashMap::new();
+        for line in keycodes.lines().map(str::trim) {
+            if let Some(rest) = line.strip_prefix("alias") {
+                // alias <AC12> = <BKSL>;
+                let names: Vec<&str> = rest
+                    .split(['<', '>'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.contains('=') && !s.contains(';'))
+                    .collect();
+                if let [from, to, ..] = names.as_slice() {
+                    aliases.insert(from.to_string(), to.to_string());
+                }
+            } else if let Some(rest) = line.strip_prefix('<')
+                && let Some((name, value)) = rest.split_once('>')
+                && let Some(n) = value.trim().strip_prefix('=')
+                && let Ok(code) = n.trim().trim_end_matches(';').trim().parse::<u32>()
+            {
+                codes.insert(name.to_string(), code);
+            }
+        }
+        let mut strokes: HashMap<u32, (u32, u8)> = HashMap::new();
+        let mut with_symbols: Vec<u32> = Vec::new();
+        let mut rest = symbols;
+        while let Some(i) = rest.find("key <") {
+            rest = &rest[i + 5..];
+            let Some((name, after)) = rest.split_once('>') else {
+                break;
+            };
+            let Some(end) = after.find("};") else { break };
+            let body = &after[..end];
+            rest = &after[end..];
+            let name = aliases.get(name).map(String::as_str).unwrap_or(name);
+            let Some(&code) = codes.get(name) else { continue };
+            // The first `[ ... ]` that is a symbol list, not `symbols[1]`.
+            let Some(list) = body
+                .split('[')
+                .skip(1)
+                .filter_map(|b| b.split_once(']').map(|(l, _)| l))
+                .find(|l| l.trim().parse::<u32>().is_err())
+            else {
+                continue;
+            };
+            with_symbols.push(code);
+            for (level, sym) in list.split(',').map(str::trim).take(2).enumerate() {
+                if let Some(v) = keysym_value(sym) {
+                    let new = (code, level as u8);
+                    if strokes.get(&v).is_none_or(|old| (new.1, new.0) < (old.1, old.0)) {
+                        strokes.insert(v, new);
+                    }
+                }
+            }
+        }
+        let mut free: Vec<(u32, String)> = codes
+            .iter()
+            .filter(|(_, c)| (9..=MAX_XKB_CODE).contains(*c) && !with_symbols.contains(c))
+            .map(|(n, c)| (*c, n.clone()))
+            .collect();
+        free.sort();
+        free.dedup_by_key(|(c, _)| *c);
+        if !strokes.contains_key(&SHIFT_L) {
+            return Err("keymap: the layout has no Shift_L".into());
+        }
+        Ok(Layout {
+            text: text.to_string(),
+            strokes,
+            free,
+        })
+    }
+
+    pub fn free_codes(&self) -> usize {
+        self.free.len()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Keymap {
-    syms: Vec<u32>,
-}
-
-impl Default for Keymap {
-    fn default() -> Self {
-        Keymap { syms: base() }
-    }
+    layout: Layout,
+    /// Keysyms on free codes, in the order of `layout.free`.
+    extra: Vec<u32>,
 }
 
 impl Keymap {
-    /// The evdev code (`zwp_virtual_keyboard_v1.key`) of a keysym in this map.
-    pub fn code(&self, keysym: u32) -> Option<u32> {
-        self.syms
-            .iter()
-            .position(|s| *s == keysym)
-            .map(|i| i as u32 + FIRST_XKB - 8)
+    pub fn new(layout: Layout) -> Keymap {
+        Keymap {
+            layout,
+            extra: Vec::new(),
+        }
+    }
+
+    pub fn stroke(&self, keysym: u32) -> Option<Stroke> {
+        if let Some((code, level)) = self.layout.strokes.get(&keysym) {
+            return Some(Stroke {
+                code: code - 8,
+                shift: *level == 1,
+            });
+        }
+        let i = self.extra.iter().position(|s| *s == keysym)?;
+        Some(Stroke {
+            code: self.layout.free[i].0 - 8,
+            shift: false,
+        })
     }
 
     /// Make room for `needed`. Returns true when the map changed and must be
-    /// uploaded again. `keep` (keysyms held down now) stay in a fresh map.
-    /// When more are needed than fit, the first ones get a code; ask again
-    /// for the rest.
+    /// uploaded again. Keysyms in `keep` (held down now) keep their codes.
+    /// When more are needed than there are free codes, the first ones get a
+    /// code; ask again for the rest.
     pub fn ensure(&mut self, needed: &[u32], keep: &[u32]) -> bool {
-        let missing: Vec<u32> =
-            needed
-                .iter()
-                .copied()
-                .filter(|s| self.code(*s).is_none())
-                .fold(Vec::new(), |mut v, s| {
-                    if !v.contains(&s) {
-                        v.push(s);
-                    }
-                    v
-                });
-        if missing.is_empty() {
-            return false;
-        }
-        if self.syms.len() + missing.len() > MAX_CODES {
-            let mut fresh = base();
-            for s in keep.iter().chain(&missing) {
-                if !fresh.contains(s) {
-                    fresh.push(*s);
-                }
+        let mut changed = false;
+        for sym in needed {
+            if self.stroke(*sym).is_some() {
+                continue;
             }
-            fresh.truncate(MAX_CODES);
-            self.syms = fresh;
-        } else {
-            self.syms.extend(missing);
+            if self.extra.len() < self.layout.free.len() {
+                self.extra.push(*sym);
+                changed = true;
+                continue;
+            }
+            // Full: reuse the first code not held down and not needed now.
+            let Some(i) = self.extra.iter().position(|s| !keep.contains(s) && !needed.contains(s)) else {
+                break;
+            };
+            self.extra[i] = *sym;
+            changed = true;
         }
-        true
+        changed
     }
 
-    pub fn len(&self) -> usize {
-        self.syms.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.syms.is_empty()
-    }
-
-    /// The keymap in XKB text format (`XKB_KEYMAP_FORMAT_TEXT_V1`).
+    /// The keymap text: the layout, plus one-level keys on the free codes.
     pub fn text(&self) -> String {
-        let max = FIRST_XKB + self.syms.len() as u32 - 1;
-        let mut codes = String::new();
-        let mut symbols = String::new();
-        for (i, sym) in self.syms.iter().enumerate() {
-            let kc = FIRST_XKB + i as u32;
-            codes.push_str(&format!("    <I{kc}> = {kc};\n"));
-            symbols.push_str(&format!("    key <I{kc}> {{ [ 0x{sym:x} ] }};\n"));
+        let mut add = String::new();
+        for (sym, (_, name)) in self.extra.iter().zip(&self.layout.free) {
+            add.push_str(&format!(
+                "\tkey <{name}> {{ type= \"ONE_LEVEL\", symbols[1]= [ 0x{sym:x} ] }};\n"
+            ));
         }
-        for (name, bit) in [("Shift", SHIFT), ("Control", CONTROL), ("Mod1", MOD1), ("Mod4", MOD4)] {
-            let keys: Vec<String> = MODIFIER_BITS
-                .iter()
-                .filter(|(_, b)| *b == bit)
-                .filter_map(|(k, _)| self.code(*k))
-                .map(|c| format!("<I{}>", c + 8))
-                .collect();
-            if !keys.is_empty() {
-                symbols.push_str(&format!("    modifier_map {name} {{ {} }};\n", keys.join(", ")));
-            }
+        let text = &self.layout.text;
+        match text
+            .find("xkb_symbols")
+            .and_then(|s| text[s..].find("\n};").map(|e| s + e + 1))
+        {
+            Some(at) => format!("{}{add}{}", &text[..at], &text[at..]),
+            None => text.clone(),
         }
-        format!(
-            "xkb_keymap {{\n  xkb_keycodes \"freefall\" {{\n    minimum = 8;\n    maximum = {};\n{codes}  }};\n  \
-             xkb_types \"freefall\" {{ include \"complete\" }};\n  \
-             xkb_compatibility \"freefall\" {{ include \"complete\" }};\n  \
-             xkb_symbols \"freefall\" {{\n{symbols}  }};\n}};\n",
-            max.max(8)
-        )
     }
 }
 
@@ -145,42 +328,79 @@ impl Keymap {
 mod tests {
     use super::*;
 
+    const US: &str = include_str!("../fixtures/xkb/us.xkb");
+
     #[test]
-    fn base_codes_are_fixed_and_text_lists_every_key() {
-        let k = Keymap::default();
-        assert_eq!(k.code(0xffe1), Some(1), "Shift_L is evdev 1, xkb 9");
-        assert_eq!(k.code(0xffe3), Some(3));
-        let a = k.code(0x61).unwrap();
-        assert_eq!(Keymap::default().code(0x61), Some(a), "same code every time");
-        assert!(k.code(0xe9).is_none());
-        let t = k.text();
-        assert!(t.contains("<I9> = 9;"));
-        assert!(t.contains("key <I9> { [ 0xffe1 ] };"));
-        assert!(t.contains(&format!("key <I{}> {{ [ 0x61 ] }};", a + 8)));
-        assert!(t.contains("modifier_map Shift { <I9>, <I10> };"));
-        assert!(t.contains("modifier_map Mod4 {"));
-        assert!(t.contains(&format!("maximum = {};", k.len() as u32 + 8)));
-        assert!(k.len() < 160);
+    fn the_us_layout_types_with_its_own_keycodes() {
+        let layout = Layout::parse(US).unwrap();
+        let k = Keymap::new(layout.clone());
+        // evdev codes: KEY_L 38, KEY_1 2, KEY_LEFTSHIFT 42, KEY_ESC 1.
+        let s = |code, shift| Some(Stroke { code, shift });
+        assert_eq!(k.stroke('l' as u32), s(38, false));
+        assert_eq!(k.stroke('L' as u32), s(38, true));
+        assert_eq!(k.stroke('!' as u32), s(2, true));
+        assert_eq!(k.stroke(' ' as u32), s(57, false));
+        assert_eq!(k.stroke(SHIFT_L), s(42, false));
+        assert_eq!(k.stroke(0xff1b), s(1, false), "Escape");
+        assert_eq!(k.stroke(0xff0d), s(28, false), "Return, not KP_Enter");
+        assert_eq!(k.stroke(0xffeb), s(125, false), "Super_L");
+        assert_eq!(k.stroke(0xffc9), s(88, false), "F12");
+        assert_eq!(k.stroke('~' as u32), s(41, true));
+        assert_eq!(k.stroke('\\' as u32), s(43, false));
+        for c in (0x20u8..=0x7e).map(char::from) {
+            assert!(k.stroke(c as u32).is_some(), "{c:?} is on the US layout");
+        }
+        assert_eq!(k.stroke(0xe9), None, "é is not");
+        assert_eq!(layout.free_codes(), 14);
+        assert_eq!(k.text(), US, "nothing added yet");
     }
 
     #[test]
-    fn grows_for_text_and_starts_again_when_full() {
-        let mut k = Keymap::default();
-        let base = k.len();
-        assert!(!k.ensure(&[0x61, 0xff0d], &[]), "already there");
+    fn other_characters_go_on_free_codes() {
+        let mut k = Keymap::new(Layout::parse(US).unwrap());
+        assert!(!k.ensure(&['a' as u32, 0xff0d], &[]), "on the layout");
         assert!(k.ensure(&[0xe9, 0x0100_20ac, 0xe9], &[]));
-        assert_eq!(k.len(), base + 2);
-        assert_eq!(k.code(0xe9), Some(base as u32 + 1));
-        assert!(k.text().contains("[ 0x10020ac ]"));
-        let many: Vec<u32> = (0..200).map(|i| 0x0100_4e00 + i).collect();
-        assert!(k.ensure(&many[..50], &[]));
-        assert!(k.ensure(&many[50..], &[0xe9]));
-        assert_eq!(k.len(), MAX_CODES, "as many as fit; the rest come one by one");
-        assert!(k.code(0xe9).is_some(), "a held key keeps a code");
-        assert!(k.code(many[50]).is_some());
-        assert!(k.ensure(&many[199..], &[]));
-        assert!(k.code(many[199]).is_some());
-        assert_eq!(k.code(0x61), Keymap::default().code(0x61), "the base does not move");
+        assert_eq!(
+            k.stroke(0xe9),
+            Some(Stroke {
+                code: 97 - 8,
+                shift: false
+            }),
+            "the first free code, <AB11>"
+        );
+        let t = k.text();
+        assert!(t.contains("\tkey <AB11> { type= \"ONE_LEVEL\", symbols[1]= [ 0xe9 ] };\n"));
+        assert!(t.contains("[ 0x10020ac ]"));
+        let sym = t.find("xkb_symbols").unwrap();
+        assert!(
+            t[sym..].find("key <AB11> { type").unwrap() < t[sym..].find("\n};").unwrap(),
+            "inside xkb_symbols"
+        );
+        // More than fit: the oldest not held and not needed now give way.
+        let many: Vec<u32> = (0..20).map(|i| 0x0100_4e00 + i).collect();
+        assert!(k.ensure(&many[..10], &[0xe9]));
+        assert!(k.ensure(&many[10..], &[0xe9]));
+        assert!(k.stroke(0xe9).is_some(), "held: kept");
+        assert!(k.stroke(many[19]).is_some());
+        assert!(k.stroke(0x0100_20ac).is_none(), "given up");
+        assert_eq!(
+            k.stroke('a' as u32),
+            Some(Stroke { code: 30, shift: false }),
+            "the layout does not move"
+        );
+    }
+
+    #[test]
+    fn keysym_names() {
+        assert_eq!(keysym_value("a"), Some(0x61));
+        assert_eq!(keysym_value("7"), Some(0x37));
+        assert_eq!(keysym_value("exclam"), Some(0x21));
+        assert_eq!(keysym_value("Return"), Some(0xff0d));
+        assert_eq!(keysym_value("F1"), Some(0xffbe));
+        assert_eq!(keysym_value("U20AC"), Some(0x0100_20ac));
+        assert_eq!(keysym_value("0x1008ff12"), Some(0x1008ff12));
+        assert_eq!(keysym_value("odiaeresis"), None);
+        assert_eq!(keysym_value("NoSymbol"), None);
         assert_eq!(modifier_bit(0xffe4), CONTROL);
         assert_eq!(modifier_bit(0x61), 0);
     }

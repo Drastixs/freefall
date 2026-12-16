@@ -31,18 +31,39 @@ pub const TOLERANCE: f64 = 2.0;
 /// Reads that fail in a row before the watcher reports a stop (about 1 s).
 pub const MAX_FAILURES: u32 = 20;
 
-/// Where the agent last moved the pointer (layout coordinates), and when.
+/// An Esc from the Hyprland bind this soon after the agent pressed Escape
+/// is the agent's own key, not the user's.
+pub const OWN_ESCAPE: Duration = Duration::from_millis(400);
+
+/// Where the agent last moved the pointer (layout coordinates), and when;
+/// and when it last pressed Escape (the Hyprland bind sees that key too).
 #[derive(Debug, Clone, Default)]
-pub struct AgentPointer(Arc<Mutex<Option<(f64, f64, Instant)>>>);
+pub struct AgentPointer {
+    pointer: Arc<Mutex<Option<(f64, f64, Instant)>>>,
+    escape: Arc<Mutex<Option<Instant>>>,
+}
 
 impl AgentPointer {
     pub fn record(&self, x: f64, y: f64) {
-        if let Ok(mut p) = self.0.lock() {
+        if let Ok(mut p) = self.pointer.lock() {
             *p = Some((x, y, Instant::now()));
         }
     }
     pub fn last(&self) -> Option<(f64, f64, Instant)> {
-        self.0.lock().ok().and_then(|p| *p)
+        self.pointer.lock().ok().and_then(|p| *p)
+    }
+    pub fn record_escape(&self) {
+        if let Ok(mut e) = self.escape.lock() {
+            *e = Some(Instant::now());
+        }
+    }
+    /// Did the agent press Escape within [`OWN_ESCAPE`]?
+    pub fn escaped_just_now(&self) -> bool {
+        self.escape
+            .lock()
+            .ok()
+            .and_then(|e| *e)
+            .is_some_and(|t| t.elapsed() <= OWN_ESCAPE)
     }
 }
 
@@ -56,6 +77,7 @@ pub fn user_moved(prev: CursorPos, now: CursorPos, agent: Option<(f64, f64)>) ->
 /// The watcher thread's handle. Dropping it stops the thread.
 pub struct Takeover {
     tx: Sender<Signal>,
+    agent: AgentPointer,
     epoch: Instant,
     active: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
@@ -77,7 +99,7 @@ impl Takeover {
         let epoch = Instant::now();
         let active = Arc::new(AtomicBool::new(true));
         let quit = Arc::new(AtomicBool::new(false));
-        let (t_tx, t_active, t_quit) = (tx.clone(), active.clone(), quit.clone());
+        let (t_tx, t_active, t_quit, t_agent) = (tx.clone(), active.clone(), quit.clone(), agent.clone());
         std::thread::Builder::new()
             .name("freefall-takeover".into())
             .spawn(move || {
@@ -92,7 +114,7 @@ impl Takeover {
                     match read() {
                         Ok(now) => {
                             failures = 0;
-                            let agent = agent.last().map(|(x, y, _)| (x, y));
+                            let agent = t_agent.last().map(|(x, y, _)| (x, y));
                             if let Some(p) = prev
                                 && user_moved(p, now, agent)
                             {
@@ -120,6 +142,7 @@ impl Takeover {
             .expect("spawn the takeover watcher");
         Takeover {
             tx,
+            agent,
             epoch,
             active,
             quit,
@@ -127,13 +150,18 @@ impl Takeover {
     }
 
     /// One Esc press from the Hyprland bind (two within 1 s stop everything).
-    pub fn esc(&self) {
+    /// The agent's own Escape (drive mode) reaches the bind too: an Esc
+    /// right after it is ignored. Returns whether the press counted.
+    pub fn esc(&self) -> bool {
+        if self.agent.escaped_just_now() {
+            return false;
+        }
         let e = UserEvent {
             kind: UserEventKind::KeyDown { escape: true },
             tag: 0,
             t: self.epoch.elapsed().as_secs_f64(),
         };
-        let _ = self.tx.send(Signal::User(e));
+        self.tx.send(Signal::User(e)).is_ok()
     }
 
     /// Stop everything at once (the UI's stop button).
@@ -232,8 +260,11 @@ mod tests {
                 >= 2,
             "a lost pointer is a stop: {events:?}"
         );
-        w.esc();
-        w.esc();
+        agent.record_escape();
+        assert!(!w.esc(), "right after the agent's own Escape");
+        assert!(m.drain().is_empty());
+        std::thread::sleep(OWN_ESCAPE + Duration::from_millis(50));
+        assert!(w.esc() && w.esc());
         let esc: Vec<_> = m.drain();
         let mut a = InputArbiter::new();
         assert!(

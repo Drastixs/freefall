@@ -157,6 +157,43 @@ impl Layer {
     }
 }
 
+/// A keyboard as Hyprland lists it, with the XKB names of its layout.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Keyboard {
+    pub name: String,
+    #[serde(default)]
+    pub rules: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub layout: String,
+    #[serde(default)]
+    pub variant: String,
+    #[serde(default)]
+    pub options: String,
+    #[serde(default)]
+    pub main: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct Devices {
+    #[serde(default)]
+    keyboards: Vec<Keyboard>,
+}
+
+pub fn parse_keyboards(json: &str) -> Result<Vec<Keyboard>, String> {
+    serde_json::from_str::<Devices>(json)
+        .map(|d| d.keyboards)
+        .map_err(|e| format!("hyprland devices: {e}"))
+}
+
+/// The keyboard whose layout Hyprland uses for binds: the main one.
+pub fn main_keyboard(list: &[Keyboard]) -> Option<&Keyboard> {
+    list.iter()
+        .find(|k| k.main)
+        .or_else(|| list.iter().find(|k| !k.layout.is_empty()))
+}
+
 /// Layers 2 (top) and 3 (overlay) are drawn over windows.
 pub const LAYERS_OVER_WINDOWS: [&str; 2] = ["2", "3"];
 
@@ -255,6 +292,10 @@ pub fn cursor_pos() -> Result<CursorPos, String> {
     parse_cursor(&request("j/cursorpos")?)
 }
 
+pub fn keyboards() -> Result<Vec<Keyboard>, String> {
+    parse_keyboards(&request("j/devices")?)
+}
+
 pub fn layers_over_windows() -> Result<Vec<Layer>, String> {
     parse_layers_over_windows(&request("j/layers")?)
 }
@@ -267,6 +308,17 @@ mod tests {
     const CLIENTS: &str = include_str!("../fixtures/hypr/clients.json");
     const CURSOR: &str = include_str!("../fixtures/hypr/cursorpos.json");
     const LAYERS: &str = include_str!("../fixtures/hypr/layers.json");
+    const DEVICES: &str = include_str!("../fixtures/hypr/devices.json");
+
+    #[test]
+    fn the_main_keyboard_names_the_layout() {
+        let k = parse_keyboards(DEVICES).unwrap();
+        let main = main_keyboard(&k).unwrap();
+        assert_eq!(main.name, "at-translated-set-2-keyboard");
+        assert_eq!((main.layout.as_str(), main.variant.as_str()), ("us", ""));
+        assert_eq!(main.options, "omarchy:shift_caps_compose");
+        assert_eq!(main_keyboard(&[]), None);
+    }
 
     #[test]
     fn parses_what_omarchy_answers() {

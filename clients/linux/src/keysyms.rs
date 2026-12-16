@@ -49,11 +49,6 @@ const NAMED: &[(&str, u32)] = &[
 
 pub const ESCAPE: u32 = 0xff1b;
 
-/// Every keysym a key name can stand for (the virtual keyboard's base map).
-pub fn named_keysyms() -> impl Iterator<Item = u32> {
-    NAMED.iter().map(|(_, sym)| *sym)
-}
-
 /// Modifier keysyms.
 pub const MODIFIERS: [u32; 8] = [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec];
 

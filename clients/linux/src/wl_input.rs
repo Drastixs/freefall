@@ -5,9 +5,12 @@
 //!   bounding box (all enabled monitors), so a point in layout coordinates
 //!   lands where `cursorpos` reports it; buttons; wheel scroll with
 //!   `axis_discrete`.
-//! - Keyboard: `zwp_virtual_keyboard_v1` with the keymap from [`keymap`],
-//!   uploaded through a memfd and again when text needs a new character.
-//!   Modifier state goes out with every modifier press and release.
+//! - Keyboard: `zwp_virtual_keyboard_v1` with the user's own layout
+//!   (`xkbcli compile-keymap` with the main keyboard's layout from
+//!   `j/devices`), so Hyprland's binds see the keys the app sees; see
+//!   [`keymap`]. Uploaded through a memfd, and again when text needs a
+//!   character the layout does not have. Second-level characters are typed
+//!   with Shift. Modifier state goes out with every modifier change.
 //! - Every pointer move is recorded in the [`AgentPointer`] before it is
 //!   posted, so the takeover watcher can tell it from the user's.
 //! - Keys and buttons the agent holds are tracked (`plan::Held`) and let go
@@ -33,7 +36,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
 };
 use wayland_protocols_wlr::virtual_pointer::v1::client::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1};
 
-use crate::capture::{intersect, provably_below};
+use crate::capture::{decorated, intersect, provably_below};
 use crate::hypr;
 use crate::input::{self, BACKGROUND_REFUSAL, Op};
 use crate::keymap::{self, Keymap};
@@ -76,6 +79,8 @@ pub struct WlInput {
     keymap: Keymap,
     /// Keysyms down now (for the modifier mask and a fresh keymap).
     down: Vec<u32>,
+    /// Keysyms down now that pressed Shift for their level.
+    auto_shift: Vec<u32>,
     held: Held,
     agent: AgentPointer,
     epoch: Instant,
@@ -109,8 +114,9 @@ impl WlInput {
             pointer,
             keyboard,
             pointer_version,
-            keymap: Keymap::default(),
+            keymap: Keymap::new(compile_layout()?),
             down: Vec::new(),
+            auto_shift: Vec::new(),
             held: Held::default(),
             agent,
             epoch: Instant::now(),
@@ -141,7 +147,16 @@ impl WlInput {
     }
 
     fn modifiers(&self) -> u32 {
-        self.down.iter().fold(0, |m, k| m | keymap::modifier_bit(*k))
+        let auto = if self.auto_shift.is_empty() { 0 } else { keymap::SHIFT };
+        self.down.iter().fold(auto, |m, k| m | keymap::modifier_bit(*k))
+    }
+
+    fn shift_held(&self) -> bool {
+        !self.auto_shift.is_empty() || self.down.iter().any(|k| keymap::modifier_bit(*k) == keymap::SHIFT)
+    }
+
+    fn shift_code(&self) -> Result<u32, String> {
+        Ok(self.keymap.stroke(keymap::SHIFT_L).ok_or("keymap: no Shift")?.code)
     }
 
     fn send(&mut self, op: &Op) -> Result<(), String> {
@@ -183,20 +198,37 @@ impl WlInput {
                 }
             }
             Op::Key { keysym, press } => {
-                if self.keymap.code(*keysym).is_none() && self.keymap.ensure(&[*keysym], &self.down.clone()) {
+                if self.keymap.stroke(*keysym).is_none() && self.keymap.ensure(&[*keysym], &self.down.clone()) {
                     self.upload_keymap()?;
                 }
-                let code = self.keymap.code(*keysym).ok_or("keymap: key missing")?;
+                let stroke = self.keymap.stroke(*keysym).ok_or("keymap: key missing")?;
                 if *press {
+                    if *keysym == keysyms::ESCAPE {
+                        self.agent.record_escape();
+                    }
+                    if stroke.shift && !self.shift_held() {
+                        self.keyboard.key(t, self.shift_code()?, 1);
+                        self.auto_shift.push(*keysym);
+                        self.keyboard.modifiers(self.modifiers(), 0, 0, 0);
+                    }
                     if !self.down.contains(keysym) {
                         self.down.push(*keysym);
                     }
+                    self.keyboard.key(t, stroke.code, 1);
+                    if keymap::modifier_bit(*keysym) != 0 {
+                        self.keyboard.modifiers(self.modifiers(), 0, 0, 0);
+                    }
                 } else {
                     self.down.retain(|k| k != keysym);
-                }
-                self.keyboard.key(t, code, u32::from(*press));
-                if keymap::modifier_bit(*keysym) != 0 {
-                    self.keyboard.modifiers(self.modifiers(), 0, 0, 0);
+                    self.keyboard.key(t, stroke.code, 0);
+                    let had_auto = !self.auto_shift.is_empty();
+                    self.auto_shift.retain(|k| k != keysym);
+                    if had_auto && !self.shift_held() {
+                        self.keyboard.key(t, self.shift_code()?, 0);
+                    }
+                    if keymap::modifier_bit(*keysym) != 0 || had_auto {
+                        self.keyboard.modifiers(self.modifiers(), 0, 0, 0);
+                    }
                 }
             }
             Op::Sleep { ms } => {
@@ -242,13 +274,57 @@ impl WlInput {
         let left: Vec<u32> = std::mem::take(&mut self.down);
         let t = self.time();
         for k in left {
-            if let Some(code) = self.keymap.code(k) {
-                self.keyboard.key(t, code, 0);
+            if let Some(stroke) = self.keymap.stroke(k) {
+                self.keyboard.key(t, stroke.code, 0);
             }
+        }
+        if !std::mem::take(&mut self.auto_shift).is_empty() {
+            self.keyboard.key(t, self.shift_code()?, 0);
         }
         self.keyboard.modifiers(0, 0, 0, 0);
         self.sync()?;
         result.map(|_| names)
+    }
+}
+
+/// The user's layout as the main keyboard has it in Hyprland, compiled by
+/// `xkbcli` (libxkbcommon, part of Omarchy). Only the first layout of a
+/// list is used; a failure with the options is tried again without them.
+pub fn compile_layout() -> Result<keymap::Layout, String> {
+    let keyboards = hypr::keyboards()?;
+    let kb = hypr::main_keyboard(&keyboards);
+    let first = |s: Option<&String>| s.and_then(|s| s.split(',').next()).unwrap_or("").trim().to_string();
+    let mut layout = first(kb.map(|k| &k.layout));
+    if layout.is_empty() {
+        layout = "us".into();
+    }
+    let variant = first(kb.map(|k| &k.variant));
+    let options = kb.map(|k| k.options.clone()).unwrap_or_default();
+    let compile = |options: &str| -> Result<String, String> {
+        let mut cmd = std::process::Command::new("xkbcli");
+        cmd.args(["compile-keymap", "--layout", &layout, "--variant", &variant]);
+        if !options.is_empty() {
+            cmd.args(["--options", options]);
+        }
+        let out = cmd
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|err| format!("xkbcli (libxkbcommon): {err}"))?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return Err(format!("xkbcli: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        String::from_utf8(out.stdout).map_err(|_| "xkbcli: not UTF-8".to_string())
+    };
+    let text = compile(&options).or_else(|_| compile(""))?;
+    keymap::Layout::parse(&text)
+}
+
+/// Exit or a panic: never leave a key or button down.
+impl Drop for WlInput {
+    fn drop(&mut self) {
+        if !self.held.is_empty() || !self.down.is_empty() {
+            let _ = self.let_go();
+        }
     }
 }
 
@@ -268,7 +344,7 @@ pub fn point_on_target(
         .any(|win| {
             shown
                 .iter()
-                .filter(|o| o.pid() != Some(target.pid) && intersect(o.rect(), p).is_some())
+                .filter(|o| o.pid() != Some(target.pid) && intersect(decorated(o), p).is_some())
                 .all(|o| provably_below(o, win))
         })
 }

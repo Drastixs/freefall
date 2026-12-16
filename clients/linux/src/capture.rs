@@ -78,6 +78,18 @@ pub fn window_infos(clients: &[Client], monitors: &[Monitor], probe: &dyn Proces
         .collect()
 }
 
+/// Hyprland draws borders, shadows and (Omarchy, floating windows) a 30 px
+/// titlebar outside a window's rect; a titlebar shows the window's title.
+/// Other windows count this much bigger: top, then each other side.
+pub const DECORATION: [f64; 2] = [40.0, 8.0];
+
+/// A window's rect with room for what Hyprland draws around it.
+pub fn decorated(c: &Client) -> [f64; 4] {
+    let [x, y, w, h] = c.rect();
+    let [top, side] = DECORATION;
+    [x - side, y - top, w + 2.0 * side, h + top + side]
+}
+
 fn special(c: &Client) -> bool {
     c.workspace.id < 0
 }
@@ -123,7 +135,7 @@ pub fn private_mask(
             .find(|c| is_target(c) && intersect(c.rect(), display) == Some(*k))
             .ok_or("a planned window is no longer the target's")?;
         for other in shown.iter().filter(|c| !is_target(c)) {
-            if let Some(r) = intersect(other.rect(), *k)
+            if let Some(r) = intersect(decorated(other), *k)
                 && !provably_below(other, win)
             {
                 black.push(r);
@@ -427,7 +439,10 @@ mod tests {
         // dock and notification layers where they cross it.
         let keep = [[12.0, 38.0, 1896.0, 1030.0]];
         let black = private_mask(&c, &l, &m, TILED, &probe(), &keep, SCREEN).unwrap();
-        assert!(black.contains(&[700.0, 300.0, 640.0, 400.0]), "floating window above");
+        assert!(
+            black.contains(&[692.0, 260.0, 656.0, 448.0]),
+            "floating window above, with its titlebar"
+        );
         assert!(black.contains(&[1341.0, 38.0, 567.0, 1030.0]), "notifications");
         assert!(black.contains(&[12.0, 873.0, 1896.0, 195.0]), "dock");
         assert!(!black.iter().any(|r| r[1] < 38.0), "the bar does not cross it");
@@ -439,7 +454,11 @@ mod tests {
         let mut both = c.clone();
         both[0].floating = true;
         let black = private_mask(&both, &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
-        assert_eq!(black, vec![[700.0, 300.0, 640.0, 400.0]]);
+        assert_eq!(
+            black,
+            vec![[700.0, 300.0, 640.0, 400.0]],
+            "the other one's rect and titlebar, inside this one"
+        );
         // A rect that is not the target's, a gone target, no keep: no frame.
         assert!(private_mask(&c, &l, &m, FLOAT, &probe(), &[[12.0, 38.0, 1896.0, 1030.0]], SCREEN).is_err());
         let gone = TargetBinding {
