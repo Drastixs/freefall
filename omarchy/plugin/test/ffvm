@@ -1,0 +1,37 @@
+#!/bin/bash
+# Test helper, run inside the Omarchy VM's desktop session (vm/run).
+# Keeps everything under ~/ff-plugin; the fake daemon listens on its own
+# socket so a real freefall-omarchy daemon on the default path is left alone.
+#   ffvm start | stop | play NAME [ARGS] | send JSON | shot NAME | log [N] | qmlerrors [SINCE]
+#   ffvm move X Y   (moves the real pointer, under the shared lock)
+set -euo pipefail
+dir=$HOME/ff-plugin
+sock=$dir/ui.sock
+fd() { python3 "$dir/fake_daemon.py" --socket "$sock" "$@"; }
+cmd=${1:?usage}; shift
+case $cmd in
+  start)
+    systemctl --user stop ff-fake-daemon 2>/dev/null || true
+    : > "$dir/daemon.log"
+    systemd-run --user --quiet --unit=ff-fake-daemon --collect \
+      python3 "$dir/fake_daemon.py" --socket "$sock" serve --log "$dir/daemon.log" "$@"
+    for _ in $(seq 50); do [[ -S $sock ]] && break; sleep 0.1; done
+    omarchy-shell freefall useSocket "$sock" ;;
+  stop)
+    omarchy-shell freefall useSocket "" || true
+    systemctl --user stop ff-fake-daemon 2>/dev/null || true ;;
+  play) fd play "$@" ;;
+  send) fd send "$@" ;;
+  status) fd status ;;
+  wait) python3 "$dir/fake_daemon.py" wait-log --log "$dir/daemon.log" "$@" ;;
+  shot)
+    mkdir -p "$dir/shots"
+    # Whole screen only: region captures come out black under llvmpipe.
+    flock /tmp/ffvm.lock -c "grim -t png - >/dev/null; sleep 0.3; grim -t png '$dir/shots/$1.png'" ;;
+  move) flock /tmp/ffvm.lock -c "hyprctl dispatch movecursor $1 $2 >/dev/null" ;;
+  log) tail -n "${1:-30}" "$dir/daemon.log" ;;
+  qmlerrors)
+    journalctl --user -u wayland-wm@hyprland.desktop.service --no-pager -o cat --since "${1:--10min}" \
+      | grep -v 'Local plugin changed' | grep -i 'plugins/freefall' || true ;;
+  *) echo "unknown: $cmd" >&2; exit 2 ;;
+esac

@@ -585,6 +585,8 @@ class Daemon:
     async def run(self):
         path = self.args.socket
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path) and alive(path):
+            sys.exit("a daemon already listens on %s; pick another --socket" % path)
         for p in (path, path + ".ctl"):
             if os.path.exists(p):
                 os.unlink(p)
@@ -600,6 +602,17 @@ class Daemon:
             self.start(fn())
         async with server, ctl:
             await asyncio.gather(server.serve_forever(), ctl.serve_forever())
+
+
+def alive(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
 def control(sock, line):

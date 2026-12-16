@@ -1,0 +1,7 @@
+#!/bin/bash
+# Install the plugin, restart the shell (it caches QML types by URL), start
+# the fake daemon and point the plugin at it.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+"$here/vm-install" >/dev/null
+"$here/../../test/vm/run" 'flock /tmp/ffvm.lock -c "omarchy-restart-shell >/dev/null 2>&1; sleep 6"; ~/ff-plugin/ffvm start >/dev/null; omarchy-shell freefall motion full >/dev/null; sleep 1; omarchy-shell freefall status'

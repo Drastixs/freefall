@@ -1,0 +1,19 @@
+#!/bin/bash
+# Copy the plugin into the test VM (~/.config/omarchy/plugins/freefall) and
+# the test tools into ~/ff-plugin, then let the shell pick the plugin up.
+#   omarchy/plugin/test/vm-install [--enable]
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+vm=$here/../../test/vm
+source "$vm/common.sh"
+tar -C "$here/.." -cf - freefall test | ff_ssh 'set -e
+  mkdir -p ~/ff-plugin ~/.config/omarchy/plugins
+  rm -rf ~/ff-plugin/stage && mkdir ~/ff-plugin/stage && tar -C ~/ff-plugin/stage -xf -
+  rm -rf ~/.config/omarchy/plugins/freefall
+  cp -r ~/ff-plugin/stage/freefall ~/.config/omarchy/plugins/freefall
+  cp -r ~/ff-plugin/stage/test/. ~/ff-plugin/
+  chmod +x ~/ff-plugin/*.py ~/ff-plugin/ffvm'
+"$vm/run" 'omarchy plugin validate ~/.config/omarchy/plugins/freefall && omarchy-shell shell rescanPlugins >/dev/null'
+if [[ ${1:-} == --enable ]]; then
+  "$vm/run" 'omarchy plugin enable freefall'
+fi

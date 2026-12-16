@@ -11,7 +11,7 @@ import "Model.js" as M
 // and the Freefall window (Settings, History, Onboarding). The bar widget
 // reads it through `bar.shell.serviceFor("freefall")`.
 Item {
-  id: service
+  id: ff
 
   // Injected by the shell.
   property string omarchyPath: ""
@@ -23,7 +23,11 @@ Item {
 
   // ---- Connection ---------------------------------------------------------
 
+  // `omarchy-shell freefall useSocket PATH` points the plugin at another
+  // daemon (tests run a fake one beside the real one); "" goes back.
+  property string socketOverride: ""
   readonly property string socketPath: {
+    if (socketOverride !== "") return socketOverride
     var override = Quickshell.env("FREEFALL_UI_SOCKET")
     if (override) return override
     return (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/freefall/ui.sock"
@@ -72,7 +76,10 @@ Item {
   readonly property bool followCursor: settings.followCursor !== false
   readonly property bool drawingOn: settings.drawingOn !== false
   readonly property string cursorSpeed: settings.cursorSpeed || "normal"
-  readonly property bool reduceMotion: Style.reduceMotion && Quickshell.env("FREEFALL_FULL_MOTION") !== "1"
+  // Follows Omarchy's animations switch (Style.reduceMotion); `omarchy-shell
+  // freefall motion full|reduced|auto` overrides it.
+  property string motionOverride: Quickshell.env("FREEFALL_MOTION") || "auto"
+  readonly property bool reduceMotion: motionOverride === "reduced" || (motionOverride !== "full" && Style.reduceMotion)
 
   readonly property string pillText: {
     if (noticeText !== "" && now < noticeUntil) return noticeText
@@ -122,47 +129,47 @@ Item {
     || drawings.length > 0 || resetAt > 0 || noticeUntil > now || confirm !== null)
 
   Timer {
-    interval: service.fastTick ? 33 : 100
+    interval: ff.fastTick ? 33 : 100
     repeat: true
-    running: service.fastTick || service.slowTick
-    onTriggered: service.tick()
+    running: ff.fastTick || ff.slowTick
+    onTriggered: ff.tick()
   }
 
   // A task's elapsed time moves once a second in the command box.
   Timer {
     interval: 1000
     repeat: true
-    running: service.task !== null && (service.task.state === "active" || service.task.state === "queued")
-    onTriggered: service.now = Date.now() / 1000
+    running: ff.task !== null && (ff.task.state === "active" || ff.task.state === "queued")
+    onTriggered: ff.now = Date.now() / 1000
   }
 
   Socket {
     id: sock
-    path: service.socketPath
+    path: ff.socketPath
     connected: false
     parser: SplitParser {
-      onRead: function(line) { service.receive(line) }
+      onRead: function(line) { ff.receive(line) }
     }
     onConnectionStateChanged: {
       if (connected) {
-        service.attempt = 0
-        service.conn = "connecting"
+        ff.attempt = 0
+        ff.conn = "connecting"
       } else {
-        service.helloSeen = false
-        service.conn = "off"
-        service.confirm = null
-        service.scheduleReconnect()
+        ff.helloSeen = false
+        ff.conn = "off"
+        ff.confirm = null
+        ff.scheduleReconnect()
       }
     }
     onError: function(error) {
-      if (!connected) service.scheduleReconnect()
+      if (!connected) ff.scheduleReconnect()
     }
   }
 
   Timer {
     id: reconnectTimer
     repeat: false
-    onTriggered: service.connectNow()
+    onTriggered: ff.connectNow()
   }
 
   function connectNow() {
@@ -170,6 +177,13 @@ Item {
     if (sock.connected) return
     sock.connected = false
     sock.connected = true
+  }
+
+  onSocketPathChanged: {
+    reconnectTimer.stop()
+    attempt = 0
+    if (sock.connected) sock.connected = false   // reconnects on the new path
+    else connectNow()
   }
 
   function scheduleReconnect() {
@@ -352,7 +366,7 @@ Item {
       if (copy.mode) mode = copy.mode
       if (copy.onboarded === false && !onboardingOffered) {
         onboardingOffered = true
-        Qt.callLater(function() { service.openWindow("onboarding") })
+        Qt.callLater(function() { ff.openWindow("onboarding") })
       }
       break
     case "recent": recent = Array.isArray(m.items) ? m.items : []; break
@@ -567,16 +581,17 @@ Item {
   function closeWindow() { windowPage = "" }
 
   Variants {
+    id: overlays
     model: Quickshell.screens
     Overlay {
       required property var modelData
       screen: modelData
-      service: service
+      service: ff
     }
   }
 
   AppWindow {
-    service: service
+    service: ff
   }
 
   // ---- IPC: omarchy-shell freefall <method> ----------------------------------
@@ -584,33 +599,36 @@ Item {
   ShellIpc {
     target: "freefall"
 
-    function toggle(): string { return service.shell && service.shell.toggle(service.pluginId, "") ? "ok" : "no bar widget" }
-    function open(): string { return service.shell && service.shell.summon(service.pluginId, "") ? "ok" : "no bar widget" }
-    function close(): string { if (service.shell) service.shell.hide(service.pluginId); return "ok" }
-    function talkStart(): string { return service.talk(true) ? "ok" : "not connected" }
-    function talkStop(): string { return service.talk(false) ? "ok" : "not connected" }
-    function talkToggle(): string { return service.talk(!service.mic) ? "ok" : "not connected" }
-    function stop(): string { return service.stop() ? "ok" : "not connected" }
-    function esc(): string { return service.esc() ? "ok" : "not connected" }
-    function ask(text: string): string { return service.ask(text) ? "ok" : "not connected" }
-    function mode(name: string): string { return service.setMode(name) ? "ok" : "refused" }
-    function settings(pane: string): string { service.openWindow("settings", pane || "general"); return "ok" }
-    function history(): string { service.openWindow("history"); return "ok" }
-    function onboarding(): string { service.openWindow("onboarding"); return "ok" }
-    function closeWindow(): string { service.closeWindow(); return "ok" }
+    function toggle(): string { return ff.shell && ff.shell.toggle(ff.pluginId, "") ? "ok" : "no bar widget" }
+    function open(): string { return ff.shell && ff.shell.summon(ff.pluginId, "") ? "ok" : "no bar widget" }
+    function close(): string { if (ff.shell) ff.shell.hide(ff.pluginId); return "ok" }
+    function talkStart(): string { return ff.talk(true) ? "ok" : "not connected" }
+    function talkStop(): string { return ff.talk(false) ? "ok" : "not connected" }
+    function talkToggle(): string { return ff.talk(!ff.mic) ? "ok" : "not connected" }
+    function stop(): string { return ff.stop() ? "ok" : "not connected" }
+    function esc(): string { return ff.esc() ? "ok" : "not connected" }
+    function ask(text: string): string { return ff.ask(text) ? "ok" : "not connected" }
+    function mode(name: string): string { return ff.setMode(name) ? "ok" : "refused" }
+    function settings(pane: string): string { ff.openWindow("settings", pane || "general"); return "ok" }
+    function history(): string { ff.openWindow("history"); return "ok" }
+    function onboarding(): string { ff.openWindow("onboarding"); return "ok" }
+    function closeWindow(): string { ff.closeWindow(); return "ok" }
     function confirmAnswer(approved: string): string {
-      if (!service.confirm) return "no confirmation"
-      service.answerConfirm(approved === "true")
+      if (!ff.confirm) return "no confirmation"
+      ff.answerConfirm(approved === "true")
       return "ok"
     }
-    function reconnect(): string { service.retry(); return "ok" }
+    function reconnect(): string { ff.retry(); return "ok" }
+    function motion(mode: string): string { ff.motionOverride = mode || "auto"; return ff.reduceMotion ? "reduced" : "full" }
+    function useSocket(path: string): string { ff.socketOverride = path; return ff.socketPath }
     function status(): string {
       return JSON.stringify({
-        socket: service.socketPath, connected: service.linked, conn: service.conn, mode: service.mode,
-        buddy: service.buddyState, shown: service.shownState, busy: service.busy, mic: service.mic,
-        tip: [Math.round(service.tipX), Math.round(service.tipY)], flying: service.flight !== null,
-        confirm: service.confirm ? service.confirm.id : "", drawings: service.drawings.length,
-        window: service.windowPage, reduceMotion: service.reduceMotion
+        socket: ff.socketPath, connected: ff.linked, conn: ff.conn, mode: ff.mode,
+        buddy: ff.buddyState, shown: ff.shownState, busy: ff.busy, mic: ff.mic,
+        tip: [Math.round(ff.tipX), Math.round(ff.tipY)], flying: ff.flight !== null,
+        confirm: ff.confirm ? ff.confirm.id : "", drawings: ff.drawings.length,
+        window: ff.windowPage, reduceMotion: ff.reduceMotion,
+        overlays: overlays.instances.map(function(w) { return { screen: w.screen ? w.screen.name : "", visible: w.visible, service: w.service !== null } })
       })
     }
     function ping(): string { return "ok" }
