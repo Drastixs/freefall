@@ -76,7 +76,7 @@ uv pip install --quiet --python "$DATA/venv/bin/python" --reinstall-package free
 # --- 4. The speech model -----------------------------------------------------
 if [ "$speech" = 1 ]; then
   say "Downloading the on-device speech model (about 670 MB; skipped if it is there)"
-  FREEFALL_MODELS_DIR="$DATA/models" "$DATA/venv/bin/freefall" speech-model install --model parakeet:v3
+  FREEFALL_MODELS_DIR="$DATA/models" "$DATA/venv/bin/freefall" speech-model install parakeet:v3
 fi
 
 # --- 5. The shell plugin -----------------------------------------------------

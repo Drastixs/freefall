@@ -897,10 +897,17 @@ impl App {
                         )
                     } else if verb == "clear" || verb == "erase" {
                         "Cleared the drawings".into()
+                    } else if verb == "answer" {
+                        "Answered".into()
                     } else {
                         format!("Drew a {verb}")
                     };
-                    self.add_step(text, if verb == "point" { "point" } else { "draw" }, true, 0);
+                    let glyph = match verb.as_str() {
+                        "point" => "point",
+                        "answer" => "say",
+                        _ => "draw",
+                    };
+                    self.add_step(text, glyph, true, 0);
                 }
                 Book::Confirm { id, summary, secs } => {
                     if self.ui.count() == 0 {
