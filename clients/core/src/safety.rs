@@ -132,6 +132,9 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// A client with UI: the request waits for the user's answer
+    /// (`Client::reply_confirm`); the UI's countdown answers no.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

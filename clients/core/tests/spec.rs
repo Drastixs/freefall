@@ -97,6 +97,10 @@ fn client_payloads_fit_the_spec() {
             capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
             drive_consent: None,
             platform: Some("windows".into()),
+            capture: Some("app".into()),
+            confirmations: Some(true),
+            owner_nonce: Some("n".repeat(32)),
+            owner_proof: Some("p".repeat(64)),
         },
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]
