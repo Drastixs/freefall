@@ -16,8 +16,19 @@ PanelWindow {
   property var service: null
   // Set by the content once it is loaded (the service is there by then).
   property bool confirmHere: false
+  // True once the surface has been mapped for a moment. Hyprland gives the
+  // keyboard to a layer surface that maps with OnDemand, but not to one that
+  // changes to OnDemand later. So the surface stays mapped while the service
+  // is there, and it never maps with OnDemand.
+  property bool settled: false
+  onVisibleChanged: if (!visible) settled = false
+  Timer {
+    interval: 250
+    running: win.visible && !win.settled
+    onTriggered: win.settled = true
+  }
 
-  visible: service !== null && service.linked
+  visible: service !== null
   color: "transparent"
   anchors { top: true; left: true; right: true; bottom: true }
   exclusionMode: ExclusionMode.Ignore
@@ -26,7 +37,7 @@ PanelWindow {
   // The confirm pill takes the keyboard only when the user clicks it
   // (OnDemand): the agent's virtual keyboard and the user's typing keep going
   // to the app. Esc always goes to the daemon through the global Esc bind.
-  WlrLayershell.keyboardFocus: confirmHere ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+  WlrLayershell.keyboardFocus: confirmHere && settled ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
   // Nothing takes input until the content says where.
   mask: Region {}
 
@@ -37,6 +48,8 @@ PanelWindow {
       Item {
         id: content
         anchors.fill: parent
+        // Without the daemon, show nothing (the surface stays mapped).
+        visible: sv.linked
 
   readonly property var sv: win.service
 
@@ -67,7 +80,8 @@ PanelWindow {
   readonly property string fontFamily: Style.font.family
 
   Binding { target: win; property: "confirmHere"; value: content.confirmHere }
-  Binding { target: win; property: "mask"; value: inputRegion }
+  Binding { target: win; property: "mask"; value: sv.linked ? inputRegion : noInput }
+  Region { id: noInput }
 
   // ---- Input region ---------------------------------------------------------
 
@@ -305,6 +319,17 @@ PanelWindow {
   Rectangle {
     id: confirmPill
     readonly property var c: sv.confirm
+    // A click in the first moment after a confirm appears was meant for the
+    // app below: it neither arms Return nor approves.
+    property string readyId: ""
+    readonly property bool ready: c !== null && readyId === c.id
+    onCChanged: if (c && c.id !== readyTimer.forId) { readyTimer.forId = c.id; readyTimer.restart() }
+    Timer {
+      id: readyTimer
+      property string forId: ""
+      interval: 400
+      onTriggered: confirmPill.readyId = forId
+    }
     readonly property real remaining: c ? sv.confirmRemaining(c, sv.now) : 0
     readonly property int secs: Math.ceil(remaining)
     visible: content.confirmHere
@@ -335,9 +360,10 @@ PanelWindow {
     MouseArea {
       anchors.fill: parent
       onPressed: function(mouse) {
+        mouse.accepted = true
+        if (!confirmPill.ready) return
         content.sv.armConfirm()
         confirmPill.forceActiveFocus()
-        mouse.accepted = true
       }
     }
 
@@ -407,6 +433,8 @@ PanelWindow {
         filled: false
         fontFamily: content.fontFamily
         ink: content.ink
+        enabled: confirmPill.ready
+        opacity: enabled ? 1 : 0.5
         onClicked: content.sv.answerConfirm(true)
       }
     }

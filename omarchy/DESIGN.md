@@ -115,7 +115,6 @@ A UI draws the shapes it knows and ignores the others.
 | `history` | `action` (`clear` `replay`), `id` | history actions (replay = run the task again as a dry run, sent to the brain with `replay: true`) |
 | `ptr` | `on` (bool) | the overlay wants (or no longer wants) `ptr` events |
 | `toggle` | | ask every UI to open or close the command box |
-| `draw_dismissed` | `id` | the user closed a drawing in the UI; the daemon ignores it |
 
 Any UI message can carry `req` (string); the daemon answers with `result`.
 The daemon adds `_at` (seconds) to each line when it comes in. "Esc twice

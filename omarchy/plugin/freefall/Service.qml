@@ -160,6 +160,9 @@ Item {
         ff.helloSeen = false
         ff.conn = "off"
         ff.confirm = null
+        // A new daemon does not know these.
+        ff.clearDrawings()
+        ff.bubble = null
         ff.scheduleReconnect()
       }
     }
