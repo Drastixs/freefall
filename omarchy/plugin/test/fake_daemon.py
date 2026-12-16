@@ -462,7 +462,9 @@ class Daemon:
             await asyncio.sleep(hold)
         self.set_state(buddy="idle", label="", busy=False, mic=False)
 
-    async def sc_state(self, name="idle", label=None, detail=""):
+    async def sc_state(self, name="idle", *words):
+        label = " ".join(words) if words else None
+        detail = label or ""
         if name == "listening":
             self.stop_levels()
             self.level_job = asyncio.ensure_future(self.levels(600))
@@ -484,7 +486,8 @@ class Daemon:
     async def sc_fly(self, x, y, preview="false"):
         self.emit({"t": "fly", "x": float(x), "y": float(y), "preview": preview == "true", "ripple": preview != "true"})
 
-    async def sc_confirm(self, summary="Send the email to Sam"):
+    async def sc_confirm(self, *words):
+        summary = " ".join(words) or "Send the email to Sam"
         p = self.screen_points()
         self.set_state(buddy="working", label="Working", detail="Writing the email", busy=True)
         approved = await self.ask_confirm(summary, p["center"][0], p["center"][1])
@@ -530,7 +533,8 @@ class Daemon:
         await asyncio.sleep(6.5)
         self.set_state(mode=self.settings["mode"], buddy="idle", label="", detail="", busy=False)
 
-    async def sc_task(self, title="Clean up the desktop"):
+    async def sc_task(self, *words):
+        title = " ".join(words) or "Clean up the desktop"
         self.set_state(buddy="working", label="Working", detail="Moving files", busy=True)
         task = self.begin_task(title)
         for text in ["Clicked Files", "Selected 4 files", "Dragged to Archive"]:
@@ -568,6 +572,9 @@ class Daemon:
                 else:
                     self.log("event", {"t": "play", "scenario": name, "args": args})
                     self.start(fn(*args))
+            elif cmd == "set":
+                self.settings.update(json.loads(rest))
+                self.emit_settings()
             elif cmd == "send":
                 self.emit(json.loads(rest))
             elif cmd == "status":
@@ -661,6 +668,8 @@ def main():
     pl = sub.add_parser("play")
     pl.add_argument("name")
     pl.add_argument("args", nargs="*")
+    st = sub.add_parser("set")
+    st.add_argument("json")
     sd = sub.add_parser("send")
     sd.add_argument("json")
     sub.add_parser("status")
@@ -677,6 +686,8 @@ def main():
             pass
     elif a.cmd == "play":
         sys.exit(0 if control(a.socket, "play " + " ".join([a.name] + a.args)) else 1)
+    elif a.cmd == "set":
+        sys.exit(0 if control(a.socket, "set " + a.json) else 1)
     elif a.cmd == "send":
         json.loads(a.json)
         sys.exit(0 if control(a.socket, "send " + a.json) else 1)

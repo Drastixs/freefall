@@ -1,0 +1,16 @@
+#!/bin/bash
+# Type on the VM's QEMU keyboard while holding the VM's shared lock
+# (/tmp/ffvm.lock), so another tester's pointer or keys do not interleave.
+#   omarchy/plugin/test/kbd 'type open files' 'key ret' ...
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$here/../../test/vm/common.sh"
+ff_ssh 'flock /tmp/ffvm.lock -c "touch /tmp/ffvm.kbd.held; while [ -e /tmp/ffvm.kbd.held ]; do sleep 0.1; done"' &
+holder=$!
+for _ in $(seq 600); do ff_ssh 'test -e /tmp/ffvm.kbd.held' && break; sleep 0.1; done
+trap 'ff_ssh "rm -f /tmp/ffvm.kbd.held"; wait $holder 2>/dev/null || true' EXIT
+for step in "$@"; do
+  # shellcheck disable=SC2086
+  "$here/../../test/vm/keys" $step
+  sleep 0.15
+done

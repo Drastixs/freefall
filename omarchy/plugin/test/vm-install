@@ -9,8 +9,11 @@ source "$vm/common.sh"
 tar -C "$here/.." -cf - freefall test | ff_ssh 'set -e
   mkdir -p ~/ff-plugin ~/.config/omarchy/plugins
   rm -rf ~/ff-plugin/stage && mkdir ~/ff-plugin/stage && tar -C ~/ff-plugin/stage -xf -
-  rm -rf ~/.config/omarchy/plugins/freefall
-  cp -r ~/ff-plugin/stage/freefall ~/.config/omarchy/plugins/freefall
+  # Only touch the plugin when it changed: any write hot-reloads it.
+  if ! diff -rq ~/ff-plugin/stage/freefall ~/.config/omarchy/plugins/freefall >/dev/null 2>&1; then
+    rm -rf ~/.config/omarchy/plugins/freefall
+    cp -r ~/ff-plugin/stage/freefall ~/.config/omarchy/plugins/freefall
+  fi
   cp -r ~/ff-plugin/stage/test/. ~/ff-plugin/
   chmod +x ~/ff-plugin/*.py ~/ff-plugin/ffvm'
 "$vm/run" 'omarchy plugin validate ~/.config/omarchy/plugins/freefall && omarchy-shell shell rescanPlugins >/dev/null'
