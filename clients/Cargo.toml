@@ -1,12 +1,12 @@
-# Freefall Windows and Linux clients (Rust). The macOS client is Swift (app/,
-# later clients/macos/). Build and test from the repo root with `make test-clients`.
-# The Rust brain is rebuilt here one part at a time (clients/brain/).
+# Freefall for Omarchy: the Rust clients. `omarchy` is the freefall-omarchy
+# daemon; `linux` has its Hyprland backends. Build and test from the repo root
+# with `make test-clients`.
 #
 # Dependencies are pinned exactly here (`=x.y.z`) and every transitive one is
 # fixed with its checksum in Cargo.lock. Build with `--locked`.
 [workspace]
 resolver = "3"
-members = ["protocol", "core", "windows", "linux", "omarchy", "brain/pycompat", "brain/gate", "brain/lines"]
+members = ["protocol", "core", "linux", "omarchy"]
 
 [workspace.package]
 version = "0.2.0"
@@ -19,33 +19,14 @@ publish = false
 freefall-client-core = { path = "core" }
 freefall-protocol = { path = "protocol" }
 freefall-linux = { path = "linux" }
-freefall-gate = { path = "brain/gate" }
-freefall-pycompat = { path = "brain/pycompat" }
-freefall-lines = { path = "brain/lines" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # Plain ws:// to a loopback brain; no TLS stack until a remote brain is supported.
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 # HMAC-SHA256 for the owner proof between the daemon and the brain it starts.
 sha2 = { version = "=0.10.9", default-features = false }
-# The brain's deny patterns: regex for the linear-time parts, fancy-regex for
-# the look-around and possessive groups the Python patterns use (backtracking
-# like Python's re, with a backtrack limit; an exceeded limit denies).
-regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode", "perf"] }
-fancy-regex = { version = "=0.20.2", default-features = false, features = ["std", "unicode", "perf"] }
 
 [profile.release]
 lto = true
 codegen-units = 1
 strip = true
-
-# The gate parity test (clients/brain/gate/tests/parity.rs) runs the deny
-# patterns about a million times; optimize the regex engines in test builds.
-[profile.dev.package.fancy-regex]
-opt-level = 3
-
-[profile.dev.package.regex-automata]
-opt-level = 3
-
-[profile.dev.package.regex-syntax]
-opt-level = 3

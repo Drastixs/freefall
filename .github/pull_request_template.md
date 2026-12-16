@@ -9,7 +9,7 @@
 
 ## How it was tested
 
-<!-- What you ran and on which platform (macOS / Windows / Linux).
+<!-- What you ran and on which platform (Omarchy version, Hyprland version).
      Note anything you could not test. CI runs the same checks. -->
 
 ## Checklist

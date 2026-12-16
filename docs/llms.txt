@@ -44,7 +44,6 @@ Launched 14 Dec 2026 in the ChatGPT desktop app for macOS (Apple silicon). OpenA
 - [Best OpenAI Skydive alternatives](https://walidboulanouar.github.io/freefall/best-openai-skydive-alternatives/): verdict, comparison table, FAQ.
 - [Freefall vs OpenAI Skydive](https://walidboulanouar.github.io/freefall/freefall-vs-openai-skydive/): side by side.
 - [Freefall vs Opensky](https://walidboulanouar.github.io/freefall/freefall-vs-opensky/): the two open-source OpenAI Skydive alternatives, compared.
-- [OpenAI Skydive alternative for Windows](https://walidboulanouar.github.io/freefall/openai-skydive-alternative-windows/): what runs on Windows today.
 - [OpenAI Skydive alternative for Linux](https://walidboulanouar.github.io/freefall/openai-skydive-alternative-linux/): what runs on Linux today.
 - [OpenAI Skydive alternative in France and the EU](https://walidboulanouar.github.io/freefall/openai-skydive-alternative-france-eu/): Business Premium limits and keeping data on your Mac.
 - [What leaves your computer](https://walidboulanouar.github.io/freefall/what-leaves-your-computer/): screen frames, audio and accessibility text, per role and per provider.

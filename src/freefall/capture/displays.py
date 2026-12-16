@@ -1,8 +1,7 @@
-"""Display enumeration and cursor position: Quartz on macOS, Win32 on Windows."""
+"""Display enumeration and cursor position (Quartz, macOS). On Omarchy the daemon does this."""
 
 from __future__ import annotations
 
-import sys
 
 from ..types import DisplayGeometry
 
@@ -48,18 +47,10 @@ def _cursor_position_quartz() -> tuple[float, float]:
 
 
 def list_displays() -> list[DisplayGeometry]:
-    if sys.platform == "win32":
-        from .displays_win import list_displays as _win_list
-
-        return _win_list()
     return _list_displays_quartz()
 
 
 def cursor_position() -> tuple[float, float]:
-    if sys.platform == "win32":
-        from .displays_win import cursor_position as _win_cursor
-
-        return _win_cursor()
     return _cursor_position_quartz()
 
 
