@@ -1650,7 +1650,7 @@ def cmd_speech_model(args):
     if args.action == "status":
         if not local_speech.python_supported():
             print("unavailable", flush=True)
-            print(local_speech.UNSUPPORTED, file=sys.stderr)
+            print(local_speech.unsupported_text(), file=sys.stderr)
             return 0
         if not runtime:
             print("needs-runtime", flush=True)
@@ -1671,9 +1671,9 @@ def cmd_speech_model(args):
 
     try:
         if not local_speech.python_supported():
-            raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
+            raise local_speech.LocalSpeechError(local_speech.unsupported_text())
         if not runtime:
-            raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
+            raise local_speech.LocalSpeechError(local_speech.no_runtime_text())
         local_speech.install(args.model, progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)

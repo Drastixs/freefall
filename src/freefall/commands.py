@@ -108,6 +108,9 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
+# Lines that only show text to the user: a reply cut inside their quote is
+# closed and kept (LineParser.flush_cut).
+CUT_TEXT_VERBS = {"say", "done", "answer", "el_answer"}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
@@ -662,6 +665,27 @@ class LineParser:
     def flush(self) -> list[Parsed]:
         line, self.buffer = self.buffer, ""
         return self._line(line) if line.strip() else []
+
+    def flush_cut(self) -> tuple[list[Parsed], bool]:
+        """`flush` for a reply the model's token limit cut. A last line that
+        only shows text (say, answer, done) and stops inside its quote is
+        closed with "…" and kept: the user sees the part that came. Any other
+        cut line is rejected as before; a cut `type` never types half its
+        text. Returns the lines and True when a cut line was closed."""
+        line, count0 = self.buffer, self.count
+        out = self.flush()
+        if not (len(out) == 1 and isinstance(out[0], Rejected) and out[0].reason == "unterminated quoted string"):
+            return out, False
+        quote = next((ch for ch in line if ch in "\"'"), '"')
+        body = line.rstrip()
+        if (len(body) - len(body.rstrip("\\"))) % 2:
+            body = body[:-1]  # a cut escape
+        count, self.count = self.count, count0
+        fixed = self._line(f"{body}…{quote}")
+        if len(fixed) == 1 and isinstance(fixed[0], Command) and fixed[0].verb in CUT_TEXT_VERBS:
+            return fixed, True
+        self.count = count
+        return out, False
 
     def _line(self, line: str) -> list[Parsed]:
         stripped = line.strip()

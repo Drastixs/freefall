@@ -149,7 +149,7 @@ def test_kill_switch_stops_run():
 
 
 def test_step_done_verification_and_timing_table():
-    brain, provider, backend, decider = make(['done "finished"\n'])
+    brain, provider, backend, decider = make(['done "finished"\n'], dry_run=False)  # dry-run never verifies
     result = asyncio.run(brain.run("t"))
     assert result.summary == "finished"
     assert any("step_done" in c["questions"] for c in decider.calls)
@@ -171,11 +171,15 @@ def test_note_and_task_commands_update_store():
     assert brain.tasks.notes() == ["the button is blue"]
 
 
-def test_done_with_low_step_done_is_unverified_in_dry_run():
-    brain, provider, backend, _ = make(['done "searched"\n'], decider=FakeDecider({"risk": 0, "step_done": 0.0}))
+def test_done_in_dry_run_is_done_without_a_screen_check():
+    """Dry-run sends nothing, so the screen never shows the effect: the run
+    ends as done, with no step_done question and no error."""
+    decider = FakeDecider({"risk": 0, "step_done": 0.0})
+    brain, provider, backend, _ = make(['click 10 10\ndone "searched"\n'], decider=decider)
     result = asyncio.run(brain.run("t"))
-    assert result.status == "unverified" and result.verified_p == 0.0
-    assert "step_done p=0.00" in result.error and "dry-run" in result.error
+    assert result.status == "done" and result.summary == "searched"
+    assert result.error is None and result.verified_p is None
+    assert not [c for c in decider.calls if "step_done" in c["questions"]]
     assert len(provider.calls) == 1
 
 
@@ -516,3 +520,12 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_no_frames_text_fits_the_client_platform():
+    from freefall.brain.loop import no_frames_text
+
+    linux = no_frames_text("linux")
+    assert "freefall-omarchy" in linux and "Mac" not in linux and "Screen Recording" not in linux
+    assert "Screen Recording" in no_frames_text("macos")
+    assert "Mac" not in no_frames_text("windows")

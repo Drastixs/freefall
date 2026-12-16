@@ -201,7 +201,10 @@ class Config:
     # file, FREEFALL_MAX_TURNS or --max-turns, is used in every mode.
     max_turns: int = 0
     max_seconds: float = 120.0
-    max_tokens: int = 600
+    # The planner's output cap. It only limits a reply (a model is paid for
+    # what it writes, not for the cap): commands are short, but a `say`
+    # answer that describes a screen is not, and a cut answer is lost.
+    max_tokens: int = 1500
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
