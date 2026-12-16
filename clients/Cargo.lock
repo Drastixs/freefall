@@ -402,14 +402,17 @@ dependencies = [
 name = "freefall-linux"
 version = "0.2.0"
 dependencies = [
+ "bitflags",
  "freefall-client-core",
  "jpeg-encoder",
  "rustix",
  "serde",
  "serde_json",
+ "wayland-backend",
  "wayland-client",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "zbus",
 ]
 

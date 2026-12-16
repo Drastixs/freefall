@@ -6,9 +6,10 @@
 //!
 //! - [`hypr`]: the Hyprland IPC socket (`j/monitors`, `j/clients`,
 //!   `j/cursorpos`, `j/layers`), typed.
-//! - [`capture`]: displays and windows from the IPC in layout coordinates,
-//!   frames from `grim`. Private mode keeps only the target's window rects
-//!   and paints black anything that may cover them (fail closed).
+//! - [`capture`]: displays and windows from the IPC in layout coordinates.
+//!   Full-screen frames from `grim`; Private frames from the target's own
+//!   windows only ([`toplevel`], Hyprland's toplevel export), so no other
+//!   app is in them, even under a translucent window (fail closed).
 //! - [`wl_input`] (drive mode): the wlr virtual pointer and the virtual
 //!   keyboard with a keymap made for the keysyms needed ([`keymap`]).
 //! - [`takeover`]: reads the pointer about 20 times a second; motion the
@@ -40,6 +41,8 @@ pub mod target;
 
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
+#[cfg(target_os = "linux")]
+pub mod toplevel;
 #[cfg(target_os = "linux")]
 pub mod wl_input;
 
@@ -143,11 +146,10 @@ pub fn hyprland_backends(mode: Mode, private: Option<&str>) -> Result<Real, Stri
 /// Settings for [`hyprland_backends_with`].
 #[derive(Clone, Debug, Default)]
 pub struct Options {
-    /// Layer namespaces (exact) that Private frames show, e.g.
-    /// `freefall-overlay`. By default every layer over windows is painted
-    /// black where it touches the target, so a full-screen overlay makes the
-    /// frame all black. Name a layer only when it shows nothing from other
-    /// apps (and no answer text) while Private mode runs.
+    /// Kept so callers still build; it changes nothing now. Private frames
+    /// hold only the target's own window surfaces (Hyprland's toplevel
+    /// export), so no layer surface, Freefall's overlay included, is ever
+    /// in them, and nothing needs to be painted black.
     pub shown_layers: Vec<String>,
 }
 

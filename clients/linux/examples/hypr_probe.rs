@@ -4,11 +4,12 @@
 //! ```text
 //! hypr_probe info
 //! hypr_probe grab OUT.jpg [NAME|pid:N]          full screen, or Private mode
-//!     (FF_SHOW_LAYERS=a,b: layer namespaces Private frames show)
 //! hypr_probe ax NAME|pid:N                      the target's element table
 //! hypr_probe input STEP...                      drive mode, full screen
-//!     move X Y | click X Y | rclick X Y | scroll X Y DY | type TEXT
-//!     press KEY+KEY | hold KEY | release | held | sleep MS
+//!     (FF_PRIVATE=NAME|pid:N: Private mode, with its target checks)
+//!     move X Y | click X Y | rclick X Y | here (click, no move) |
+//!     scroll X Y DY | type TEXT | press KEY+KEY | hold KEY | release |
+//!     held | sleep MS
 //! hypr_probe watch SECONDS [X Y]                takeover events; with X Y the
 //!                                               agent moves there first
 //! ```
@@ -66,12 +67,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let out = args.get(1).ok_or("grab OUT.jpg [NAME]")?;
             let private = args.get(2).map(String::as_str);
             let options = Options {
-                shown_layers: std::env::var("FF_SHOW_LAYERS")
-                    .unwrap_or_default()
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .collect(),
+                shown_layers: vec!["freefall-overlay".into()],
             };
             let mut real = hyprland_backends_with(Mode::DryRun, private, &options)?;
             let cap = &mut real.backends.capture;
@@ -164,7 +160,10 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("input") => {
-            let mut real = hyprland_backends(Mode::Drive, None)?;
+            let private = std::env::var("FF_PRIVATE").ok().filter(|s| !s.is_empty());
+            let mut real = hyprland_backends(Mode::Drive, private.as_deref())?;
+            let target = real.target;
+            println!("target {target:?}");
             let input = &mut real.backends.input;
             println!("input backend {}", input.name());
             let mut it = args[1..].iter();
@@ -188,6 +187,10 @@ fn run(args: &[String]) -> Result<(), String> {
                             PlannedEvent::MouseUp { button },
                         ]
                     }
+                    "here" => vec![
+                        PlannedEvent::MouseDown { button: Button::Left },
+                        PlannedEvent::MouseUp { button: Button::Left },
+                    ],
                     "scroll" => vec![
                         PlannedEvent::MouseMove {
                             x: num(it.next())?,
@@ -224,8 +227,10 @@ fn run(args: &[String]) -> Result<(), String> {
                     }
                     other => return Err(format!("unknown step {other}")),
                 };
-                let via = input.post(&events, Mode::Drive, None)?;
-                println!("{step}: {via}");
+                match input.post(&events, Mode::Drive, target) {
+                    Ok(via) => println!("{step}: {via}"),
+                    Err(e) => println!("{step}: refused: {e}"),
+                }
             }
             println!("held at exit {:?}", input.held());
             Ok(())

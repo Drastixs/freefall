@@ -1,27 +1,32 @@
-//! Screen frames on Hyprland: displays and windows from the IPC, pixels from
-//! `grim -t ppm -o <output> -` (stock on Omarchy).
+//! Screen frames on Hyprland: displays and windows from the IPC.
+//!
+//! - Full screen: `grim -t ppm -o <output> -` (stock on Omarchy), with a
+//!   deadline ([`crate::proc::COMMAND_DEADLINE`]); a display that is off
+//!   (`dpmsStatus` false) is not grabbed.
+//! - Private mode: never the composited screen. Each of the target's windows
+//!   comes alone from Hyprland ([`crate::toplevel`], the window's own
+//!   surfaces only), and is put at its place (`at`, `size` from the IPC) on
+//!   a black canvas of the plan's region at the monitor's scale. So nothing
+//!   of another app reaches the frame: not a window below a translucent
+//!   target (Omarchy makes terminals translucent), not one over it, not
+//!   another app's popup, not a window in an animation, not a layer surface
+//!   (bar, launcher, notifications, Freefall's own overlay).
 //!
 //! Coordinates: display bounds, window rects, `CapturePlan` rects and the
 //! pointer are Hyprland layout coordinates (logical pixels). grim gives the
 //! output's real pixels (logical size times the monitor scale, after its
-//! transform), so the crop scales by `image width / logical width`.
+//! transform), so the crop scales by `image width / logical width`; a window
+//! buffer is its logical size times the scale, and is fit to its rect.
 //!
-//! Private mode fails closed. Hyprland reports no z-order beyond floating,
-//! fullscreen, pinned and the special workspace, so the frame keeps only the
-//! target's window rects, and paints black every part of them that another
-//! window may cover (any other window that is not provably below) and every
-//! layer surface drawn over windows (bar, dock, notifications, launcher,
-//! and also Freefall's own overlay, which shows answers and settings). A
-//! caller can name layer namespaces to keep instead ([`HyprCapture::show_layers`]);
-//! it must then keep other apps' content out of them during Private mode.
-//! The layout is read before and after the grab: if it changed, the grab is
-//! taken again, and after three tries the frame is all black.
+//! Private mode fails closed: the target's windows are read before and
+//! after the copies; if they moved, the copies are taken again, and after
+//! three tries the frame is all black. A gone target is an error.
 
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 
-use crate::hypr::{Client, Layer, Monitor};
+use crate::hypr::{Client, Monitor};
 use crate::pixels::{self, Canvas, JPEG_QUALITY, MAX_FRAME_WIDTH};
 
 pub fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
@@ -111,70 +116,6 @@ pub fn provably_below(other: &Client, target: &Client) -> bool {
     (target.floating || target.fullscreen > 0) && plain(other)
 }
 
-/// What a Private-mode frame of `display` may show: `plan.keep` must be the
-/// target's own shown windows (clipped to the display), else no frame.
-/// Returns the rects (layout coordinates) to paint black inside them.
-/// Layers whose namespace is in `shown_layers` are not painted black.
-#[allow(clippy::too_many_arguments)]
-pub fn private_mask(
-    clients: &[Client],
-    layers: &[Layer],
-    shown_layers: &[String],
-    monitors: &[Monitor],
-    target: TargetBinding,
-    probe: &dyn ProcessProbe,
-    keep: &[[f64; 4]],
-    display: [f64; 4],
-) -> Result<Vec<[f64; 4]>, String> {
-    if probe.start_time(target.pid) != Some(target.start_time) {
-        return Err("the target exited or its pid was reused".into());
-    }
-    let shown: Vec<&Client> = clients.iter().filter(|c| c.shown(monitors)).collect();
-    let is_target = |c: &Client| c.pid() == Some(target.pid);
-    if keep.is_empty() {
-        return Err("no target window".into());
-    }
-    let mut black = Vec::new();
-    for k in keep {
-        let win = shown
-            .iter()
-            .find(|c| is_target(c) && intersect(c.rect(), display) == Some(*k))
-            .ok_or("a planned window is no longer the target's")?;
-        for other in shown.iter().filter(|c| !is_target(c)) {
-            if let Some(r) = intersect(decorated(other), *k)
-                && !provably_below(other, win)
-            {
-                black.push(r);
-            }
-        }
-        for layer in layers.iter().filter(|l| !shown_layers.contains(&l.namespace)) {
-            if let Some(r) = intersect(layer.rect(), *k) {
-                black.push(r);
-            }
-        }
-    }
-    Ok(black)
-}
-
-/// What could change what a Private-mode frame shows: every shown window's
-/// place and stacking flags, the shown workspaces and the layers over windows.
-pub fn layout_key(clients: &[Client], layers: &[Layer], monitors: &[Monitor]) -> String {
-    let mut parts: Vec<String> = clients
-        .iter()
-        .filter(|c| c.shown(monitors))
-        .map(|c| {
-            format!(
-                "{} {} {:?} {:?} {} {} {} {}",
-                c.address, c.pid, c.at, c.size, c.workspace.id, c.floating, c.pinned, c.fullscreen
-            )
-        })
-        .collect();
-    parts.sort();
-    parts.extend(layers.iter().map(|l| format!("{:?}", l.rect())));
-    parts.extend(monitors.iter().map(|m| format!("{} {:?}", m.name, m.shown())));
-    parts.join("\n")
-}
-
 /// Pixel rect of the canvas for a layout rect, scale `s` from `origin`.
 /// `outer` rounds outwards (black), else inwards (kept pixels).
 fn to_px(r: [f64; 4], origin: [f64; 2], s: f64, outer: bool) -> [i64; 4] {
@@ -188,16 +129,15 @@ fn to_px(r: [f64; 4], origin: [f64; 2], s: f64, outer: bool) -> [i64; 4] {
     [x1 as i64, y1 as i64, (x2 - x1) as i64, (y2 - y1) as i64]
 }
 
-/// Crop a monitor image to `plan.region`; in Private mode keep only
-/// `plan.keep` and paint `black` over it. `monitor` is the monitor's layout
-/// rect, `image` its pixels (RGB, any scale).
-pub fn compose(image: &Canvas, monitor: [f64; 4], plan: &CapturePlan, black: &[[f64; 4]]) -> Result<Canvas, String> {
+/// Crop a monitor image to `region` (full screen). `monitor` is the
+/// monitor's layout rect, `image` its pixels (RGB, any scale).
+pub fn compose(image: &Canvas, monitor: [f64; 4], region: [f64; 4]) -> Result<Canvas, String> {
     if monitor[2] <= 0.0 || image.width == 0 {
         return Err("empty monitor".into());
     }
     let s = image.width as f64 / monitor[2];
     let origin = [monitor[0], monitor[1]];
-    let region = intersect(plan.region, monitor).ok_or("the region is not on this display")?;
+    let region = intersect(region, monitor).ok_or("the region is not on this display")?;
     let [rx, ry, rw, rh] = to_px(region, origin, s, true);
     let rx = rx.clamp(0, image.width as i64);
     let ry = ry.clamp(0, image.height as i64);
@@ -220,25 +160,99 @@ pub fn compose(image: &Canvas, monitor: [f64; 4], plan: &CapturePlan, black: &[[
             out.rgb[dst..dst + n].copy_from_slice(&image.rgb[src..src + n]);
         }
     };
-    match &plan.keep {
-        None => copy(&mut out, [rx, ry, rw, rh]),
-        Some(keep) => {
-            for k in keep {
-                copy(&mut out, to_px(*k, origin, s, false));
+    copy(&mut out, [rx, ry, rw, rh]);
+    Ok(out)
+}
+
+/// A Private frame: `region` (layout) at `scale` pixels per point, black,
+/// with each window image drawn into its layout rect (later ones on top).
+/// A window image of another size than `rect * scale` (a resize in
+/// flight) is fit to the rect, nearest pixel.
+pub fn place_windows(region: [f64; 4], scale: f64, windows: &[([f64; 4], &Canvas)]) -> Canvas {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    let (cw, ch) = (
+        (region[2] * s).round().max(1.0) as u32,
+        (region[3] * s).round().max(1.0) as u32,
+    );
+    let mut out = Canvas::black(cw, ch);
+    for (rect, img) in windows {
+        if img.width == 0 || img.height == 0 || rect[2] <= 0.0 || rect[3] <= 0.0 {
+            continue;
+        }
+        let Some(r) = intersect(*rect, region) else { continue };
+        let x1 = (((r[0] - region[0]) * s).floor().max(0.0) as u32).min(cw);
+        let y1 = (((r[1] - region[1]) * s).floor().max(0.0) as u32).min(ch);
+        let x2 = (((r[0] + r[2] - region[0]) * s).ceil().max(0.0) as u32).min(cw);
+        let y2 = (((r[1] + r[3] - region[1]) * s).ceil().max(0.0) as u32).min(ch);
+        let (fx, fy) = (img.width as f64 / rect[2], img.height as f64 / rect[3]);
+        for py in y1..y2 {
+            // The output pixel's centre in layout points, then in the image.
+            let ly = region[1] + (py as f64 + 0.5) / s;
+            if ly < rect[1] || ly >= rect[1] + rect[3] {
+                continue;
             }
-            for b in black {
-                let [x, y, w, h] = to_px(*b, origin, s, true);
-                let (x1, y1) = ((x - rx).max(0), (y - ry).max(0));
-                let (x2, y2) = ((x + w - rx).min(rw), (y + h - ry).min(rh));
-                for yy in y1..y2.max(y1) {
-                    let d = ((yy as usize) * out.width as usize + x1 as usize) * 3;
-                    let n = (x2 - x1).max(0) as usize * 3;
-                    out.rgb[d..d + n].fill(0);
+            let sy = (((ly - rect[1]) * fy) as u32).min(img.height - 1) as usize;
+            for px in x1..x2 {
+                let lx = region[0] + (px as f64 + 0.5) / s;
+                if lx < rect[0] || lx >= rect[0] + rect[2] {
+                    continue;
                 }
+                let sx = (((lx - rect[0]) * fx) as u32).min(img.width - 1) as usize;
+                let src = (sy * img.width as usize + sx) * 3;
+                let dst = (py as usize * cw as usize + px as usize) * 3;
+                out.rgb[dst..dst + 3].copy_from_slice(&img.rgb[src..src + 3]);
             }
         }
     }
-    Ok(out)
+    out
+}
+
+/// The target's shown windows on `display` that `keep` names (each keep
+/// rect is one window's rect clipped to the display), oldest focus first so
+/// the most recent is drawn on top. None when the plan is stale.
+pub fn planned_windows(
+    clients: &[Client],
+    monitors: &[Monitor],
+    target: TargetBinding,
+    keep: &[[f64; 4]],
+    display: [f64; 4],
+) -> Option<Vec<Client>> {
+    if keep.is_empty() {
+        return None;
+    }
+    let mut out: Vec<Client> = Vec::new();
+    for k in keep {
+        let win = clients.iter().find(|c| {
+            c.pid() == Some(target.pid)
+                && c.shown(monitors)
+                && intersect(c.rect(), display) == Some(*k)
+                && !out.iter().any(|o| o.address == c.address)
+        })?;
+        out.push(win.clone());
+    }
+    out.sort_by_key(|c| std::cmp::Reverse(c.focus_history_id));
+    Some(out)
+}
+
+/// What must not change while the target's windows are copied: their
+/// addresses, places and sizes.
+pub fn windows_key(windows: &[Client]) -> Vec<(String, [i32; 2], [i32; 2])> {
+    let mut k: Vec<_> = windows.iter().map(|c| (c.address.clone(), c.at, c.size)).collect();
+    k.sort();
+    k
+}
+
+/// The live state of `monitor`: an error when it is gone or off (DPMS),
+/// since nothing is drawn on it and a grab would never end.
+pub fn live_monitor(monitors: &[Monitor], name: &str) -> Result<Monitor, String> {
+    let m = monitors
+        .iter()
+        .find(|m| m.name == name && !m.disabled)
+        .ok_or_else(|| format!("display {name} is gone"))?;
+    if !m.dpms_status {
+        return Err(format!("display {name} is off (DPMS); no frame until it is on"));
+    }
+    Ok(m.clone())
 }
 
 pub fn encode(canvas: Canvas, owner: Option<TargetBinding>) -> Result<Frame, String> {
@@ -251,20 +265,36 @@ pub fn encode(canvas: Canvas, owner: Option<TargetBinding>) -> Result<Frame, Str
     })
 }
 
-/// How many times a Private-mode grab is taken again when the layout changed.
+/// How many times a Private-mode grab is taken again when the target's
+/// windows moved.
 pub const LAYOUT_TRIES: usize = 3;
 
-/// The IPC and grim behind [`HyprCapture`], so the rules run in tests.
+/// The IPC, grim and the window export behind [`HyprCapture`], so the rules
+/// run in tests.
 pub trait Screen {
     fn monitors(&self) -> Result<Vec<Monitor>, String>;
     fn clients(&self) -> Result<Vec<Client>, String>;
-    fn layers(&self) -> Result<Vec<Layer>, String>;
-    /// One output's pixels.
+    /// One output's pixels (full screen only).
     fn grab(&self, output: &str) -> Result<Canvas, String>;
+    /// One window's own pixels, nothing else (Private mode).
+    fn grab_window(&self, window: &Client) -> Result<Canvas, String>;
 }
 
-/// The real screen: Hyprland IPC and `grim`.
+/// The real screen: Hyprland IPC, `grim` and the toplevel export.
 pub struct Hyprland;
+
+/// `grim` for one output, with the command deadline.
+pub fn grim(output: &str) -> Result<Canvas, String> {
+    let out = crate::proc::output_within(
+        std::process::Command::new("grim").args(["-t", "ppm", "-o", output, "-"]),
+        crate::proc::COMMAND_DEADLINE,
+    )
+    .map_err(|e| format!("{e} (grim is part of Omarchy)"))?;
+    if !out.status.success() {
+        return Err(format!("grim: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    pixels::from_ppm(&out.stdout)
+}
 
 impl Screen for Hyprland {
     fn monitors(&self) -> Result<Vec<Monitor>, String> {
@@ -273,20 +303,16 @@ impl Screen for Hyprland {
     fn clients(&self) -> Result<Vec<Client>, String> {
         crate::hypr::clients()
     }
-    fn layers(&self) -> Result<Vec<Layer>, String> {
-        crate::hypr::layers_over_windows()
-    }
     fn grab(&self, output: &str) -> Result<Canvas, String> {
-        let out = std::process::Command::new("grim")
-            .args(["-t", "ppm", "-o", output, "-"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .output()
-            .map_err(|e| format!("grim: {e} (grim is part of Omarchy)"))?;
-        if !out.status.success() {
-            return Err(format!("grim: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        pixels::from_ppm(&out.stdout)
+        grim(output)
+    }
+    #[cfg(target_os = "linux")]
+    fn grab_window(&self, window: &Client) -> Result<Canvas, String> {
+        crate::toplevel::capture(&window.address)
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn grab_window(&self, _window: &Client) -> Result<Canvas, String> {
+        Err("window capture runs on Linux only".into())
     }
 }
 
@@ -295,7 +321,6 @@ pub struct HyprCapture<S: Screen> {
     probe: Box<dyn ProcessProbe>,
     target: Option<TargetBinding>,
     monitors: Vec<Monitor>,
-    shown_layers: Vec<String>,
 }
 
 impl<S: Screen> HyprCapture<S> {
@@ -309,46 +334,55 @@ impl<S: Screen> HyprCapture<S> {
             probe,
             target,
             monitors,
-            shown_layers: Vec::new(),
         })
     }
 
-    /// Layer namespaces (exact) that Private frames show instead of painting
-    /// black, e.g. `freefall-overlay`. Whoever draws them must keep other
-    /// apps' content (and its own answers) off them while Private mode runs.
-    pub fn show_layers(mut self, namespaces: Vec<String>) -> Self {
-        self.shown_layers = namespaces;
+    /// Kept for callers of the old API. Private frames hold only the
+    /// target's own window surfaces, so no layer (Freefall's overlay
+    /// included) is ever in them; the names change nothing.
+    pub fn show_layers(self, _namespaces: Vec<String>) -> Self {
         self
+    }
+
+    fn live(&self) -> Result<(), String> {
+        match self.target {
+            Some(t) if self.probe.start_time(t.pid) != Some(t.start_time) => {
+                Err("the target exited or its pid was reused".into())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn private(&self, monitor: &Monitor, plan: &CapturePlan, target: TargetBinding) -> Result<Frame, String> {
         let keep = plan.keep.as_deref().unwrap_or(&[]);
-        if self.probe.start_time(target.pid) != Some(target.start_time) {
-            return Err("the target exited or its pid was reused".into());
+        if keep.is_empty() {
+            return Err("no target window".into());
         }
         for _ in 0..LAYOUT_TRIES {
-            let (monitors, clients, layers) = (self.screen.monitors()?, self.screen.clients()?, self.screen.layers()?);
-            let before = layout_key(&clients, &layers, &monitors);
-            // A plan made from an older layout (the window moved since): no
-            // pixels from it; try again with the live layout.
-            let Ok(black) = private_mask(
-                &clients,
-                &layers,
-                &self.shown_layers,
-                &monitors,
-                target,
-                self.probe.as_ref(),
-                keep,
-                monitor.logical(),
-            ) else {
+            self.live()?;
+            let monitors = self.screen.monitors()?;
+            let monitor = live_monitor(&monitors, &monitor.name)?;
+            let clients = self.screen.clients()?;
+            // A plan made from an older layout (the window moved since):
+            // try again with the live layout.
+            let Some(windows) = planned_windows(&clients, &monitors, target, keep, monitor.logical()) else {
                 continue;
             };
-            let image = self.screen.grab(&monitor.name)?;
-            let (m2, c2, l2) = (self.screen.monitors()?, self.screen.clients()?, self.screen.layers()?);
-            if layout_key(&c2, &l2, &m2) != before {
-                continue; // something moved during the grab: take it again
+            let images = windows
+                .iter()
+                .map(|w| self.screen.grab_window(w))
+                .collect::<Result<Vec<Canvas>, String>>()?;
+            let after = self.screen.clients()?;
+            let still: Vec<Client> = after
+                .into_iter()
+                .filter(|c| windows.iter().any(|w| w.address == c.address))
+                .collect();
+            if windows_key(&still) != windows_key(&windows) {
+                continue; // the target moved or resized during the copy
             }
-            return encode(compose(&image, monitor.logical(), plan, &black)?, Some(target));
+            self.live()?;
+            let placed: Vec<([f64; 4], &Canvas)> = windows.iter().map(|w| w.rect()).zip(images.iter()).collect();
+            return encode(place_windows(plan.region, monitor.scale, &placed), Some(target));
         }
         // Still moving, or the plan is stale: a black frame shows nothing,
         // and the next cycle plans from the live layout.
@@ -394,8 +428,9 @@ impl<S: Screen> Capture for HyprCapture<S> {
         match (self.target, &plan.keep) {
             (Some(target), Some(_)) => self.private(&monitor, plan, target),
             (None, None) => {
+                let monitor = live_monitor(&self.screen.monitors()?, &monitor.name)?;
                 let image = self.screen.grab(&monitor.name)?;
-                encode(compose(&image, monitor.logical(), plan, &[])?, None)
+                encode(compose(&image, monitor.logical(), plan.region)?, None)
             }
             _ => Err("capture plan does not match the session's scope".into()),
         }
@@ -405,13 +440,12 @@ impl<S: Screen> Capture for HyprCapture<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hypr::{parse_clients, parse_layers_over_windows, parse_monitors};
+    use crate::hypr::{parse_clients, parse_monitors};
     use std::cell::RefCell;
     use std::collections::HashMap;
 
     const MONITORS: &str = include_str!("../fixtures/hypr/monitors.json");
     const CLIENTS: &str = include_str!("../fixtures/hypr/clients.json");
-    const LAYERS: &str = include_str!("../fixtures/hypr/layers.json");
 
     struct Probe(HashMap<u32, u64>);
     impl ProcessProbe for Probe {
@@ -446,77 +480,59 @@ mod tests {
     }
 
     #[test]
-    fn private_mode_blacks_out_what_may_cover_the_target() {
-        let (m, c, l) = (
-            parse_monitors(MONITORS).unwrap(),
-            parse_clients(CLIENTS).unwrap(),
-            parse_layers_over_windows(LAYERS).unwrap(),
-        );
-        // The tiled window: the floating one is over it, and so are the bar,
-        // dock and notification layers where they cross it.
-        let keep = [[12.0, 38.0, 1896.0, 1030.0]];
-        let black = private_mask(&c, &l, &[], &m, TILED, &probe(), &keep, SCREEN).unwrap();
-        assert!(
-            black.contains(&[692.0, 260.0, 656.0, 448.0]),
-            "floating window above, with its titlebar"
-        );
-        assert!(black.contains(&[1341.0, 38.0, 567.0, 1030.0]), "notifications");
-        assert!(black.contains(&[12.0, 873.0, 1896.0, 195.0]), "dock");
-        assert!(!black.iter().any(|r| r[1] < 38.0), "the bar does not cross it");
-        // The floating window: the tiled one is under it for sure.
+    fn private_plans_name_only_the_targets_shown_windows() {
+        let (m, c) = (parse_monitors(MONITORS).unwrap(), parse_clients(CLIENTS).unwrap());
         let keep = [[700.0, 300.0, 640.0, 400.0]];
-        let black = private_mask(&c, &[], &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
-        assert!(black.is_empty(), "{black:?}");
-        // A full-screen overlay blacks out all; only named layers are kept.
-        let overlay = |namespace: &str| Layer {
-            x: 0,
-            y: 0,
-            w: 1920,
-            h: 1080,
-            namespace: namespace.into(),
-            pid: 1,
-        };
-        let layers = [overlay("freefall-overlay")];
-        let black = private_mask(&c, &layers, &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
-        assert_eq!(black, keep.to_vec());
-        let shown = ["freefall-overlay".to_string()];
-        let black = private_mask(&c, &layers, &shown, &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
-        assert!(black.is_empty(), "{black:?}");
-        let black = private_mask(&c, &[overlay("walker")], &shown, &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
-        assert_eq!(black, keep.to_vec());
-        // Two floating windows: no z-order, so the overlap goes black.
-        let mut both = c.clone();
-        both[0].floating = true;
-        let black = private_mask(&both, &[], &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
-        assert_eq!(
-            black,
-            vec![[700.0, 300.0, 640.0, 400.0]],
-            "the other one's rect and titlebar, inside this one"
-        );
-        // A rect that is not the target's, a gone target, no keep: no frame.
+        let w = planned_windows(&c, &m, FLOAT, &keep, SCREEN).unwrap();
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].pid(), Some(5305));
+        assert!(planned_windows(&c, &m, FLOAT, &[], SCREEN).is_none(), "no keep");
         assert!(
-            private_mask(
-                &c,
-                &l,
-                &[],
-                &m,
-                FLOAT,
-                &probe(),
-                &[[12.0, 38.0, 1896.0, 1030.0]],
-                SCREEN
-            )
-            .is_err()
+            planned_windows(&c, &m, FLOAT, &[[12.0, 38.0, 1896.0, 1030.0]], SCREEN).is_none(),
+            "another app's rect"
         );
-        let gone = TargetBinding {
-            pid: 5305,
-            start_time: 1,
-        };
-        assert!(private_mask(&c, &l, &[], &m, gone, &probe(), &keep, SCREEN).is_err());
-        assert!(private_mask(&c, &l, &[], &m, FLOAT, &probe(), &[], SCREEN).is_err());
-        // The target on another workspace is not shown.
         let mut away = c.clone();
         away[1].workspace.id = 4;
-        assert!(private_mask(&away, &l, &[], &m, FLOAT, &probe(), &keep, SCREEN).is_err());
+        assert!(planned_windows(&away, &m, FLOAT, &keep, SCREEN).is_none(), "not shown");
+        // Two target windows: the older focus is drawn first, the newer on top.
+        let mut two = c.clone();
+        two[0].pid = 5305;
+        let both = [[12.0, 38.0, 1896.0, 1030.0], [700.0, 300.0, 640.0, 400.0]];
+        let w = planned_windows(&two, &m, FLOAT, &both, SCREEN).unwrap();
+        assert_eq!(w.iter().map(|c| c.focus_history_id).collect::<Vec<_>>(), vec![1, 0]);
+        let mut off = m.clone();
+        off[0].dpms_status = false;
+        assert!(live_monitor(&off, "Virtual-1").unwrap_err().contains("DPMS"));
+        assert!(live_monitor(&m, "HDMI-9").is_err());
+        assert_eq!(live_monitor(&m, "Virtual-1").unwrap().name, "Virtual-1");
+    }
+
+    #[test]
+    fn windows_go_to_their_place_at_the_monitor_scale() {
+        // Region (100, 50) 40x20 points at scale 2: 80x40 pixels.
+        let region = [100.0, 50.0, 40.0, 20.0];
+        let mut win = Canvas::black(20, 20); // a 10x10-point window at 2x
+        for (i, v) in win.rgb.iter_mut().enumerate() {
+            *v = if (i / 3) % 20 < 10 { 100 } else { 200 }; // left half 100, right 200
+        }
+        let out = place_windows(region, 2.0, &[([110.0, 55.0, 10.0, 10.0], &win)]);
+        assert_eq!((out.width, out.height), (80, 40));
+        let px = |x: usize, y: usize| out.rgb[(y * 80 + x) * 3];
+        assert_eq!(px(19, 10), 0, "left of the window");
+        assert_eq!(px(20, 10), 100, "the window's first column");
+        assert_eq!(px(29, 29), 100);
+        assert_eq!(px(30, 29), 200);
+        assert_eq!(px(39, 29), 200, "its last column");
+        assert_eq!(px(40, 29), 0, "right of it");
+        assert_eq!(px(25, 30), 0, "below it");
+        // An image of another size (resize in flight) fills the rect; a
+        // window partly out of the region is clipped.
+        let small = painted(5, 5);
+        let out = place_windows(region, 2.0, &[([130.0, 40.0, 20.0, 20.0], &small)]);
+        assert_eq!(out.rgb[60 * 3], 200);
+        assert_eq!(out.rgb[(19 * 80 + 79) * 3], 200);
+        assert_eq!(out.rgb[(20 * 80 + 79) * 3], 0);
+        assert_eq!(out.rgb[59 * 3], 0);
     }
 
     #[test]
@@ -544,66 +560,45 @@ mod tests {
     }
 
     #[test]
-    fn compose_crops_keeps_and_blacks_at_any_scale() {
+    fn compose_crops_at_any_scale() {
         // A 2x monitor at layout (100, 0), 40x20 logical, 80x40 pixels.
         let img = painted(80, 40);
         let mon = [100.0, 0.0, 40.0, 20.0];
-        let full = CapturePlan {
-            region: mon,
-            keep: None,
-            windows: None,
-        };
-        let out = compose(&img, mon, &full, &[]).unwrap();
+        let out = compose(&img, mon, mon).unwrap();
         assert_eq!((out.width, out.height), (80, 40));
         assert!(out.rgb.iter().all(|v| *v == 200));
-        let plan = CapturePlan {
-            region: [110.0, 0.0, 20.0, 10.0],
-            keep: Some(vec![[110.0, 0.0, 10.0, 10.0]]),
-            windows: Some(1),
-        };
-        let out = compose(&img, mon, &plan, &[[110.0, 0.0, 2.0, 2.0]]).unwrap();
+        let out = compose(&img, mon, [110.0, 0.0, 20.0, 10.0]).unwrap();
         assert_eq!((out.width, out.height), (40, 20));
-        let px = |x: usize, y: usize| out.rgb[(y * 40 + x) * 3];
-        assert_eq!(px(0, 0), 0, "blacked out");
-        assert_eq!(px(3, 3), 0, "blacked out (2 logical = 4 pixels)");
-        assert_eq!(px(5, 5), 200, "kept");
-        assert_eq!(px(19, 19), 200, "kept");
-        assert_eq!(px(20, 0), 0, "outside keep");
-        assert!(
-            compose(
-                &img,
-                mon,
-                &CapturePlan {
-                    region: [0.0, 0.0, 50.0, 50.0],
-                    ..full.clone()
-                },
-                &[]
-            )
-            .is_err()
-        );
+        assert!(compose(&img, mon, [0.0, 0.0, 50.0, 50.0]).is_err());
     }
 
+    /// What the fake desktop shows: the target's window is translucent over
+    /// a tiled window with secret text (grey 200 everywhere on the screen,
+    /// 77 in a window copy).
     struct FakeScreen {
-        monitors: Vec<Monitor>,
+        monitors: RefCell<Vec<Monitor>>,
         clients: RefCell<Vec<Vec<Client>>>,
-        layers: Vec<Layer>,
         grabs: RefCell<usize>,
+        window_grabs: RefCell<Vec<String>>,
     }
     impl Screen for FakeScreen {
         fn monitors(&self) -> Result<Vec<Monitor>, String> {
-            Ok(self.monitors.clone())
+            Ok(self.monitors.borrow().clone())
         }
         fn clients(&self) -> Result<Vec<Client>, String> {
             let mut q = self.clients.borrow_mut();
             Ok(if q.len() > 1 { q.remove(0) } else { q[0].clone() })
         }
-        fn layers(&self) -> Result<Vec<Layer>, String> {
-            Ok(self.layers.clone())
-        }
         fn grab(&self, output: &str) -> Result<Canvas, String> {
             assert_eq!(output, "Virtual-1");
             *self.grabs.borrow_mut() += 1;
             Ok(painted(1920, 1080))
+        }
+        fn grab_window(&self, window: &Client) -> Result<Canvas, String> {
+            self.window_grabs.borrow_mut().push(window.address.clone());
+            let mut c = Canvas::black(window.size[0] as u32, window.size[1] as u32);
+            c.rgb.fill(77);
+            Ok(c)
         }
     }
 
@@ -611,10 +606,10 @@ mod tests {
     fn full_screen_and_private_frames_through_the_trait() {
         use freefall_client_core::privacy::{CaptureScope, plan_capture};
         let screen = |queue: Vec<Vec<Client>>| FakeScreen {
-            monitors: parse_monitors(MONITORS).unwrap(),
+            monitors: RefCell::new(parse_monitors(MONITORS).unwrap()),
             clients: RefCell::new(queue),
-            layers: vec![],
             grabs: RefCell::new(0),
+            window_grabs: RefCell::new(Vec::new()),
         };
         let c = parse_clients(CLIENTS).unwrap();
         let mut full = HyprCapture::new(screen(vec![c.clone()]), Box::new(probe()), None).unwrap();
@@ -633,29 +628,63 @@ mod tests {
         let f = private.grab(1, &plan).unwrap();
         assert_eq!(f.owner, Some(FLOAT));
         assert_eq!((f.width, f.height), (656, 416), "the window plus 8 points of padding");
+        assert_eq!(*private.screen.grabs.borrow(), 0, "Private mode never grabs the screen");
+        assert_eq!(*private.screen.window_grabs.borrow(), vec![c[1].address.clone()]);
         assert!(full.grab(1, &plan).is_err(), "a Private plan in a full-screen session");
 
-        // Another window moves during every grab: three tries, then black.
+        // The pixels are the window copy, never the screen (200) below it.
+        let canvas = {
+            let w = private.screen.grab_window(&c[1]).unwrap();
+            place_windows(plan.region, 1.0, &[(c[1].rect(), &w)])
+        };
+        assert!(canvas.rgb.iter().all(|v| *v == 77 || *v == 0));
+        assert_eq!(f.jpeg, encode(canvas, None).unwrap().jpeg);
+
+        // The target moves during every copy: three tries, then black.
         let mut moving = Vec::new();
         for i in 0..20 {
             let mut c = c.clone();
-            c[0].at[0] += i;
+            c[1].size[0] += i;
             moving.push(c);
         }
+        // The first read matches the plan; each later read moved again.
+        moving[0] = c.clone();
         let mut cap = HyprCapture::new(screen(moving), Box::new(probe()), Some(FLOAT)).unwrap();
         let f = cap.grab(1, &plan).unwrap();
-        assert_eq!(*cap.screen.grabs.borrow(), LAYOUT_TRIES);
-        assert_eq!(f.owner, Some(FLOAT));
+        assert!(!cap.screen.window_grabs.borrow().is_empty());
         let black = encode(Canvas::black(f.width, f.height), None).unwrap();
         assert_eq!(f.jpeg, black.jpeg, "an all-black frame");
-        // The target moved since the plan: nothing grabbed, a black frame.
+        // Another app's window moving does not matter: it is not in the frame.
+        let mut others = Vec::new();
+        for i in 0..20 {
+            let mut c = c.clone();
+            c[0].at[0] += i;
+            others.push(c);
+        }
+        let mut cap = HyprCapture::new(screen(others), Box::new(probe()), Some(FLOAT)).unwrap();
+        assert_ne!(cap.grab(1, &plan).unwrap().jpeg, black.jpeg);
+        assert_eq!(cap.screen.window_grabs.borrow().len(), 1);
+        // The target moved since the plan: nothing copied, a black frame.
         let mut moved = c.clone();
         moved[1].at[0] += 50;
         let mut cap = HyprCapture::new(screen(vec![moved]), Box::new(probe()), Some(FLOAT)).unwrap();
-        assert_eq!(cap.grab(1, &plan).unwrap().owner, Some(FLOAT));
-        assert_eq!(*cap.screen.grabs.borrow(), 0);
+        assert_eq!(cap.grab(1, &plan).unwrap().jpeg, black.jpeg);
+        assert!(cap.screen.window_grabs.borrow().is_empty());
         // The target is gone: an error, never a frame.
         let mut cap = HyprCapture::new(screen(vec![c.clone()]), Box::new(Probe(HashMap::new())), Some(FLOAT)).unwrap();
         assert!(cap.grab(1, &plan).is_err());
+        // The display is off (DPMS): an error at once, nothing grabbed.
+        for target in [None, Some(FLOAT)] {
+            let mut cap = HyprCapture::new(screen(vec![c.clone()]), Box::new(probe()), target).unwrap();
+            cap.screen.monitors.borrow_mut()[0].dpms_status = false;
+            let plan = if target.is_some() {
+                plan.clone()
+            } else {
+                plan_capture(&CaptureScope::FullScreen { display: 1 }, b, &[]).unwrap()
+            };
+            assert!(cap.grab(1, &plan).unwrap_err().contains("DPMS"));
+            assert_eq!(*cap.screen.grabs.borrow(), 0);
+            assert!(cap.screen.window_grabs.borrow().is_empty());
+        }
     }
 }

@@ -38,7 +38,7 @@ or other Wayland compositors.
 | Displays | Hyprland IPC `j/monitors` (`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock`) |
 | Windows (Private mode) | IPC `j/clients`: pid, at, size, workspace, floating, focusHistoryID |
 | Pointer position | IPC `j/cursorpos` |
-| Screen frames | `grim -t ppm -o <output> -` (stock on Omarchy), then crop, black out, scale, JPEG |
+| Screen frames | full screen: `grim -t ppm -o <output> -` (stock on Omarchy, 3 s deadline, not while DPMS is off), then crop, scale, JPEG; Private mode: each target window alone through `hyprland_toplevel_export_v1`, placed on black |
 | Pointer input | `zwlr_virtual_pointer_manager_v1` (absolute motion in global layout space) |
 | Keyboard input | `zwp_virtual_keyboard_manager_v1` with a keymap made for the keysyms needed |
 | Element actions | AT-SPI over D-Bus (existing `atspi` modules), window-relative coordinates |

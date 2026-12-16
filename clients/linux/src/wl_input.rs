@@ -13,16 +13,22 @@
 //!   with Shift. Modifier state goes out with every modifier change.
 //! - Every pointer move is recorded in the [`AgentPointer`] before it is
 //!   posted, so the takeover watcher can tell it from the user's.
-//! - Keys and buttons the agent holds are tracked (`plan::Held`) and let go
-//!   of in `release_all` and `let_go`, and before a failed post returns.
+//! - Keys and buttons the agent holds are tracked (`plan::Held`, and the
+//!   evdev keys and buttons sent down) and let go of in `release_all` and
+//!   `let_go`, and before a failed post returns. Letting go sends an up for
+//!   every key and button still down even when an earlier step failed, and
+//!   asks Hyprland nothing (the layout box is read before each post).
 //!
 //! In Private mode a pointer event must land on a shown window of the
-//! target that nothing may cover, and keys go out only while a window of the
-//! target has the focus.
+//! target that nothing may cover; a button or wheel with no move before it
+//! in the batch is checked where the pointer is now (`j/cursorpos`). Keys go
+//! out only while the target's window is the active one (`j/activewindow`)
+//! and no layer surface can take the keyboard (a launcher, a menu, or
+//! Freefall's own overlay with keyboard interactivity).
 
 use std::io::Write;
 use std::os::fd::AsFd;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::plan::{Held, PlannedEvent};
@@ -70,20 +76,120 @@ delegate_noop!(State: zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1);
 delegate_noop!(State: zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1);
 delegate_noop!(State: zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1);
 
-pub struct WlInput {
+/// Where the virtual pointer and keyboard records go: the Wayland objects,
+/// or a recorder in tests.
+pub trait Sink {
+    fn motion(&mut self, time: u32, x: u32, y: u32, w: u32, h: u32);
+    fn button(&mut self, time: u32, code: u32, press: bool);
+    fn wheel(&mut self, time: u32, axis: wl_pointer::Axis, value: f64, discrete: i32);
+    fn key(&mut self, time: u32, code: u32, press: bool);
+    fn modifiers(&mut self, depressed: u32);
+    /// Upload a keymap (text, no NUL) and wait until the compositor has it.
+    fn keymap(&mut self, text: &str) -> Result<(), String>;
+    /// Send what is queued and wait until the compositor handled it.
+    fn sync(&mut self) -> Result<(), String>;
+}
+
+/// The real sink: wlr virtual pointer and virtual keyboard.
+pub struct Wayland {
     conn: Connection,
     queue: EventQueue<State>,
     pointer: zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
     keyboard: zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
     pointer_version: u32,
+}
+
+impl Sink for Wayland {
+    fn motion(&mut self, time: u32, x: u32, y: u32, w: u32, h: u32) {
+        self.pointer.motion_absolute(time, x, y, w, h);
+        self.pointer.frame();
+    }
+    fn button(&mut self, time: u32, code: u32, press: bool) {
+        let state = if press {
+            wl_pointer::ButtonState::Pressed
+        } else {
+            wl_pointer::ButtonState::Released
+        };
+        self.pointer.button(time, code, state);
+        self.pointer.frame();
+    }
+    fn wheel(&mut self, time: u32, axis: wl_pointer::Axis, value: f64, discrete: i32) {
+        self.pointer.axis_source(wl_pointer::AxisSource::Wheel);
+        if self.pointer_version >= 2 {
+            self.pointer.axis_discrete(time, axis, value, discrete);
+        } else {
+            self.pointer.axis(time, axis, value);
+        }
+        self.pointer.frame();
+    }
+    fn key(&mut self, time: u32, code: u32, press: bool) {
+        self.keyboard.key(time, code, u32::from(press));
+    }
+    fn modifiers(&mut self, depressed: u32) {
+        self.keyboard.modifiers(depressed, 0, 0, 0);
+    }
+    fn keymap(&mut self, text: &str) -> Result<(), String> {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        let fd = rustix::fs::memfd_create("freefall-keymap", rustix::fs::MemfdFlags::CLOEXEC)
+            .map_err(|err| format!("memfd: {err}"))?;
+        let mut file = std::fs::File::from(fd);
+        file.write_all(&bytes).map_err(|err| format!("keymap: {err}"))?;
+        self.keyboard.keymap(KEYMAP_FORMAT, file.as_fd(), bytes.len() as u32);
+        self.sync()
+    }
+    fn sync(&mut self) -> Result<(), String> {
+        self.conn.flush().map_err(e("flush"))?;
+        self.queue.roundtrip(&mut State).map(|_| ()).map_err(e("roundtrip"))
+    }
+}
+
+/// What the Private-mode checks read from Hyprland.
+pub trait Desk {
+    fn clients(&self) -> Result<Vec<hypr::Client>, String>;
+    fn monitors(&self) -> Result<Vec<hypr::Monitor>, String>;
+    fn cursor(&self) -> Result<hypr::CursorPos, String>;
+    fn active_window(&self) -> Result<Option<hypr::Client>, String>;
+    fn layer_focus(&self) -> Result<Vec<hypr::LayerFocus>, String>;
+}
+
+/// The live desktop through the IPC socket.
+pub struct LiveDesk;
+
+impl Desk for LiveDesk {
+    fn clients(&self) -> Result<Vec<hypr::Client>, String> {
+        hypr::clients()
+    }
+    fn monitors(&self) -> Result<Vec<hypr::Monitor>, String> {
+        hypr::monitors()
+    }
+    fn cursor(&self) -> Result<hypr::CursorPos, String> {
+        hypr::cursor_pos()
+    }
+    fn active_window(&self) -> Result<Option<hypr::Client>, String> {
+        hypr::active_window()
+    }
+    fn layer_focus(&self) -> Result<Vec<hypr::LayerFocus>, String> {
+        hypr::layer_focus()
+    }
+}
+
+pub struct WlInput<S: Sink = Wayland, D: Desk = LiveDesk> {
+    sink: S,
+    desk: D,
     keymap: Keymap,
     /// Keysyms down now (for the modifier mask and a fresh keymap).
     down: Vec<u32>,
     /// Keysyms down now that pressed Shift for their level.
     auto_shift: Vec<u32>,
+    /// evdev button codes sent down and not yet up.
+    buttons: Vec<u32>,
     held: Held,
     agent: AgentPointer,
     epoch: Instant,
+    /// The layout's bounding box, read before each post: letting go must
+    /// not depend on the IPC.
+    layout: [f64; 4],
 }
 
 fn e<E: std::fmt::Display>(what: &'static str) -> impl Fn(E) -> String {
@@ -105,21 +211,33 @@ impl WlInput {
         let pointer = pm.create_virtual_pointer(Some(&seat), &qh, ());
         let keyboard = km.create_virtual_keyboard(&seat, &qh, ());
         let pointer_version = pointer.version();
-        let mut me = WlInput {
+        queue.roundtrip(&mut State).map_err(e("roundtrip"))?;
+        let sink = Wayland {
             conn,
-            queue: {
-                queue.roundtrip(&mut State).map_err(e("roundtrip"))?;
-                queue
-            },
+            queue,
             pointer,
             keyboard,
             pointer_version,
-            keymap: Keymap::new(compile_layout()?),
+        };
+        let layout = hypr::layout_box(&hypr::monitors()?).ok_or("no monitor")?;
+        WlInput::new(sink, LiveDesk, Keymap::new(compile_layout()?), agent, layout)
+    }
+}
+
+impl<S: Sink, D: Desk> WlInput<S, D> {
+    /// Uploads the keymap first.
+    pub fn new(sink: S, desk: D, keymap: Keymap, agent: AgentPointer, layout: [f64; 4]) -> Result<Self, String> {
+        let mut me = WlInput {
+            sink,
+            desk,
+            keymap,
             down: Vec::new(),
             auto_shift: Vec::new(),
+            buttons: Vec::new(),
             held: Held::default(),
             agent,
             epoch: Instant::now(),
+            layout,
         };
         me.upload_keymap()?;
         Ok(me)
@@ -130,20 +248,8 @@ impl WlInput {
     }
 
     fn upload_keymap(&mut self) -> Result<(), String> {
-        let mut text = self.keymap.text().into_bytes();
-        text.push(0);
-        let fd = rustix::fs::memfd_create("freefall-keymap", rustix::fs::MemfdFlags::CLOEXEC)
-            .map_err(|err| format!("memfd: {err}"))?;
-        let mut file = std::fs::File::from(fd);
-        file.write_all(&text).map_err(|err| format!("keymap: {err}"))?;
-        self.keyboard.keymap(KEYMAP_FORMAT, file.as_fd(), text.len() as u32);
-        self.sync()
-    }
-
-    /// Send what is queued and wait until the compositor handled it.
-    fn sync(&mut self) -> Result<(), String> {
-        self.conn.flush().map_err(e("flush"))?;
-        self.queue.roundtrip(&mut State).map(|_| ()).map_err(e("roundtrip"))
+        let text = self.keymap.text();
+        self.sink.keymap(&text)
     }
 
     fn modifiers(&self) -> u32 {
@@ -163,22 +269,24 @@ impl WlInput {
         let t = self.time();
         match op {
             Op::Motion { x, y } => {
-                let layout = hypr::layout_box(&hypr::monitors()?).ok_or("no monitor")?;
+                let layout = self.layout;
                 let (w, h) = (layout[2].round().max(1.0) as u32, layout[3].round().max(1.0) as u32);
                 let px = ((x - layout[0]).floor().max(0.0) as u32).min(w - 1);
                 let py = ((y - layout[1]).floor().max(0.0) as u32).min(h - 1);
                 self.agent.record(*x, *y);
-                self.pointer.motion_absolute(t, px, py, w, h);
-                self.pointer.frame();
+                self.sink.motion(t, px, py, w, h);
             }
             Op::Button { button, press } => {
-                let state = if *press {
-                    wl_pointer::ButtonState::Pressed
+                let code = keysyms::evdev_button(*button) as u32;
+                // Tracked before it goes out: an up is always sent later.
+                if *press {
+                    if !self.buttons.contains(&code) {
+                        self.buttons.push(code);
+                    }
                 } else {
-                    wl_pointer::ButtonState::Released
-                };
-                self.pointer.button(t, keysyms::evdev_button(*button) as u32, state);
-                self.pointer.frame();
+                    self.buttons.retain(|b| *b != code);
+                }
+                self.sink.button(t, code, *press);
             }
             Op::Scroll { x_button, count } => {
                 let (axis, sign) = match x_button {
@@ -188,13 +296,7 @@ impl WlInput {
                     _ => (wl_pointer::Axis::HorizontalScroll, 1),
                 };
                 for _ in 0..*count {
-                    self.pointer.axis_source(wl_pointer::AxisSource::Wheel);
-                    if self.pointer_version >= 2 {
-                        self.pointer.axis_discrete(t, axis, WHEEL_STEP * sign as f64, sign);
-                    } else {
-                        self.pointer.axis(t, axis, WHEEL_STEP * sign as f64);
-                    }
-                    self.pointer.frame();
+                    self.sink.wheel(t, axis, WHEEL_STEP * sign as f64, sign);
                 }
             }
             Op::Key { keysym, press } => {
@@ -207,33 +309,34 @@ impl WlInput {
                         self.agent.record_escape();
                     }
                     if stroke.shift && !self.shift_held() {
-                        self.keyboard.key(t, self.shift_code()?, 1);
+                        let shift = self.shift_code()?;
                         self.auto_shift.push(*keysym);
-                        self.keyboard.modifiers(self.modifiers(), 0, 0, 0);
+                        self.sink.key(t, shift, true);
+                        self.sink.modifiers(self.modifiers());
                     }
                     if !self.down.contains(keysym) {
                         self.down.push(*keysym);
                     }
-                    self.keyboard.key(t, stroke.code, 1);
+                    self.sink.key(t, stroke.code, true);
                     if keymap::modifier_bit(*keysym) != 0 {
-                        self.keyboard.modifiers(self.modifiers(), 0, 0, 0);
+                        self.sink.modifiers(self.modifiers());
                     }
                 } else {
                     self.down.retain(|k| k != keysym);
-                    self.keyboard.key(t, stroke.code, 0);
+                    self.sink.key(t, stroke.code, false);
                     let had_auto = !self.auto_shift.is_empty();
                     self.auto_shift.retain(|k| k != keysym);
                     if had_auto && !self.shift_held() {
-                        self.keyboard.key(t, self.shift_code()?, 0);
+                        self.sink.key(t, self.shift_code()?, false);
                     }
                     if keymap::modifier_bit(*keysym) != 0 || had_auto {
-                        self.keyboard.modifiers(self.modifiers(), 0, 0, 0);
+                        self.sink.modifiers(self.modifiers());
                     }
                 }
             }
             Op::Sleep { ms } => {
-                self.sync()?;
-                std::thread::sleep(std::time::Duration::from_millis((*ms).min(10_000)));
+                self.sink.sync()?;
+                std::thread::sleep(Duration::from_millis((*ms).min(10_000)));
             }
         }
         Ok(())
@@ -249,7 +352,7 @@ impl WlInput {
             }
             self.held.apply(event);
         }
-        self.sync()
+        self.sink.sync()
     }
 
     fn ensure_keys(&mut self, ops: &[Op]) -> Result<(), String> {
@@ -266,24 +369,29 @@ impl WlInput {
         Ok(())
     }
 
+    /// Post `events` (the planned let-go), then, whatever failed, send an up
+    /// for every button and key still down. No IPC here.
     fn release(&mut self, events: Vec<PlannedEvent>) -> Result<Vec<String>, String> {
         let names = self.held.names();
         let result = self.post_raw(&events);
         self.held.clear();
-        // Whatever the map says, nothing may stay down.
-        let left: Vec<u32> = std::mem::take(&mut self.down);
         let t = self.time();
-        for k in left {
+        for code in std::mem::take(&mut self.buttons) {
+            self.sink.button(t, code, false);
+        }
+        for k in std::mem::take(&mut self.down) {
             if let Some(stroke) = self.keymap.stroke(k) {
-                self.keyboard.key(t, stroke.code, 0);
+                self.sink.key(t, stroke.code, false);
             }
         }
-        if !std::mem::take(&mut self.auto_shift).is_empty() {
-            self.keyboard.key(t, self.shift_code()?, 0);
+        if !std::mem::take(&mut self.auto_shift).is_empty()
+            && let Ok(shift) = self.shift_code()
+        {
+            self.sink.key(t, shift, false);
         }
-        self.keyboard.modifiers(0, 0, 0, 0);
-        self.sync()?;
-        result.map(|_| names)
+        self.sink.modifiers(0);
+        let synced = self.sink.sync();
+        result.and(synced).map(|_| names)
     }
 }
 
@@ -306,9 +414,7 @@ pub fn compile_layout() -> Result<keymap::Layout, String> {
         if !options.is_empty() {
             cmd.args(["--options", options]);
         }
-        let out = cmd
-            .stdin(std::process::Stdio::null())
-            .output()
+        let out = crate::proc::output_within(&mut cmd, crate::proc::COMMAND_DEADLINE)
             .map_err(|err| format!("xkbcli (libxkbcommon): {err}"))?;
         if !out.status.success() || out.stdout.is_empty() {
             return Err(format!("xkbcli: {}", String::from_utf8_lossy(&out.stderr).trim()));
@@ -320,9 +426,9 @@ pub fn compile_layout() -> Result<keymap::Layout, String> {
 }
 
 /// Exit or a panic: never leave a key or button down.
-impl Drop for WlInput {
+impl<S: Sink, D: Desk> Drop for WlInput<S, D> {
     fn drop(&mut self) {
-        if !self.held.is_empty() || !self.down.is_empty() {
+        if !self.held.is_empty() || !self.down.is_empty() || !self.buttons.is_empty() {
             let _ = self.let_go();
         }
     }
@@ -349,21 +455,36 @@ pub fn point_on_target(
         })
 }
 
-fn check_target(events: &[PlannedEvent], target: TargetBinding) -> Result<(), String> {
+/// The Private-mode rules for one batch, before anything goes out.
+pub fn check_target(events: &[PlannedEvent], target: TargetBinding, desk: &dyn Desk) -> Result<(), String> {
     let keys = events
         .iter()
         .any(|e| matches!(e, PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. }));
-    let points: Vec<(f64, f64)> = events
-        .iter()
-        .filter_map(|e| match e {
-            PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
-            _ => None,
-        })
-        .collect();
-    if points.is_empty() && !keys {
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    // A button or wheel before any move in the batch acts where the
+    // pointer is now.
+    let mut at_cursor = false;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => points.push((*x, *y)),
+            PlannedEvent::MouseDown { .. } | PlannedEvent::MouseUp { .. } | PlannedEvent::Scroll { .. }
+                if points.is_empty() =>
+            {
+                at_cursor = true
+            }
+            _ => {}
+        }
+    }
+    if points.is_empty() && !at_cursor && !keys {
         return Ok(());
     }
-    let (clients, monitors) = (hypr::clients()?, hypr::monitors()?);
+    let (clients, monitors) = (desk.clients()?, desk.monitors()?);
+    if at_cursor {
+        let c = desk.cursor()?;
+        if !point_on_target(c.x, c.y, &clients, &monitors, target) {
+            return Err("off_target_app: the pointer is not on the target's window (move it there first)".into());
+        }
+    }
     if !points
         .iter()
         .all(|(x, y)| point_on_target(*x, *y, &clients, &monitors, target))
@@ -371,18 +492,30 @@ fn check_target(events: &[PlannedEvent], target: TargetBinding) -> Result<(), St
         return Err("off_target_app: the point is not on the target's window".into());
     }
     if keys {
-        let focused = clients
-            .iter()
-            .find(|c| c.focus_history_id == 0 && c.shown(&monitors))
-            .and_then(hypr::Client::pid);
-        if focused != Some(target.pid) {
+        if let Some(layer) = desk.layer_focus()?.iter().find(|l| l.mapped && l.keyboard != 0) {
+            return Err(if layer.namespace == hypr::FREEFALL_OVERLAY {
+                format!(
+                    "off_target_app: the Freefall overlay ({}) can take the keyboard now; \
+                     keys are refused until it gives up keyboard interactivity",
+                    hypr::FREEFALL_OVERLAY
+                )
+            } else {
+                format!(
+                    "off_target_app: the layer surface {:?} (a launcher or menu) can take the keyboard; \
+                     keys are refused while it is open",
+                    layer.namespace
+                )
+            });
+        }
+        let active = desk.active_window()?;
+        if !active.is_some_and(|c| c.pid() == Some(target.pid) && c.shown(&monitors)) {
             return Err("off_target_app: the target does not have the keyboard focus".into());
         }
     }
     Ok(())
 }
 
-impl Input for WlInput {
+impl<S: Sink, D: Desk> Input for WlInput<S, D> {
     fn name(&self) -> &'static str {
         NAME
     }
@@ -399,8 +532,9 @@ impl Input for WlInput {
             Mode::DryRun | Mode::Guide => return Err("bad_command: this mode posts nothing".into()),
         }
         input::ops(events)?; // refuse a bad key before anything goes out
+        self.layout = hypr::layout_box(&self.desk.monitors()?).ok_or("no monitor")?;
         if let Some(target) = target {
-            check_target(events, target)?;
+            check_target(events, target, &self.desk)?;
         }
         match self.post_raw(events) {
             Ok(()) => Ok(VIA),
@@ -451,5 +585,255 @@ mod tests {
         assert!(point_on_target(800.0, 400.0, &c, &m, float));
         assert!(!point_on_target(100.0, 100.0, &c, &m, float));
         assert!(!point_on_target(5.0, 5.0, &c, &m, tiled), "the gap");
+    }
+
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Rec {
+        Motion(u32, u32),
+        Button(u32, bool),
+        Wheel,
+        Key(u32, bool),
+        Mods(u32),
+        Keymap,
+        Sync,
+    }
+
+    /// Records what goes out; `fail_sync` makes every sync fail.
+    #[derive(Clone, Default)]
+    struct Recorder {
+        log: Rc<RefCell<Vec<Rec>>>,
+        fail_sync: Rc<Cell<bool>>,
+    }
+    impl Sink for Recorder {
+        fn motion(&mut self, _: u32, x: u32, y: u32, _: u32, _: u32) {
+            self.log.borrow_mut().push(Rec::Motion(x, y));
+        }
+        fn button(&mut self, _: u32, code: u32, press: bool) {
+            self.log.borrow_mut().push(Rec::Button(code, press));
+        }
+        fn wheel(&mut self, _: u32, _: wl_pointer::Axis, _: f64, _: i32) {
+            self.log.borrow_mut().push(Rec::Wheel);
+        }
+        fn key(&mut self, _: u32, code: u32, press: bool) {
+            self.log.borrow_mut().push(Rec::Key(code, press));
+        }
+        fn modifiers(&mut self, m: u32) {
+            self.log.borrow_mut().push(Rec::Mods(m));
+        }
+        fn keymap(&mut self, _: &str) -> Result<(), String> {
+            self.log.borrow_mut().push(Rec::Keymap);
+            Ok(())
+        }
+        fn sync(&mut self) -> Result<(), String> {
+            self.log.borrow_mut().push(Rec::Sync);
+            if self.fail_sync.get() {
+                Err("wayland roundtrip: broken pipe".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// The fixture desktop; `fail` makes every read fail and counts reads.
+    #[derive(Clone)]
+    struct FakeDesk {
+        cursor: Rc<Cell<(f64, f64)>>,
+        layers: Rc<RefCell<Vec<hypr::LayerFocus>>>,
+        active_pid: Rc<Cell<i64>>,
+        fail: Rc<Cell<bool>>,
+        reads: Rc<Cell<usize>>,
+    }
+    impl FakeDesk {
+        fn new() -> Self {
+            FakeDesk {
+                cursor: Rc::new(Cell::new((800.0, 400.0))),
+                layers: Rc::new(RefCell::new(vec![
+                    layer("omarchy-bar", 2, 0),
+                    layer("freefall-overlay", 3, 0),
+                ])),
+                active_pid: Rc::new(Cell::new(5305)),
+                fail: Rc::new(Cell::new(false)),
+                reads: Rc::new(Cell::new(0)),
+            }
+        }
+        fn read(&self) -> Result<(), String> {
+            self.reads.set(self.reads.get() + 1);
+            if self.fail.get() {
+                Err("hyprland ipc: timed out".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    fn layer(ns: &str, level: u32, keyboard: u32) -> hypr::LayerFocus {
+        hypr::LayerFocus {
+            namespace: ns.into(),
+            level,
+            keyboard,
+            mapped: true,
+        }
+    }
+    impl Desk for FakeDesk {
+        fn clients(&self) -> Result<Vec<hypr::Client>, String> {
+            self.read()?;
+            parse_clients(include_str!("../fixtures/hypr/clients.json"))
+        }
+        fn monitors(&self) -> Result<Vec<hypr::Monitor>, String> {
+            self.read()?;
+            parse_monitors(include_str!("../fixtures/hypr/monitors.json"))
+        }
+        fn cursor(&self) -> Result<hypr::CursorPos, String> {
+            self.read()?;
+            let (x, y) = self.cursor.get();
+            Ok(hypr::CursorPos { x, y })
+        }
+        fn active_window(&self) -> Result<Option<hypr::Client>, String> {
+            self.read()?;
+            Ok(self.clients()?.into_iter().find(|c| c.pid == self.active_pid.get()))
+        }
+        fn layer_focus(&self) -> Result<Vec<hypr::LayerFocus>, String> {
+            self.read()?;
+            Ok(self.layers.borrow().clone())
+        }
+    }
+
+    const FLOAT: TargetBinding = TargetBinding {
+        pid: 5305,
+        start_time: 1,
+    };
+
+    fn input() -> (WlInput<Recorder, FakeDesk>, Recorder, FakeDesk) {
+        let rec = Recorder::default();
+        let desk = FakeDesk::new();
+        let layout = keymap::Layout::parse(include_str!("../fixtures/xkb/us.xkb")).unwrap();
+        let i = WlInput::new(
+            rec.clone(),
+            desk.clone(),
+            Keymap::new(layout),
+            AgentPointer::default(),
+            [0.0, 0.0, 1920.0, 1080.0],
+        )
+        .unwrap();
+        (i, rec, desk)
+    }
+
+    /// Buttons down at the end of the log.
+    fn buttons_down(log: &[Rec]) -> Vec<u32> {
+        let mut down = Vec::new();
+        for r in log {
+            match r {
+                Rec::Button(c, true) if !down.contains(c) => down.push(*c),
+                Rec::Button(c, false) => down.retain(|d| d != c),
+                _ => {}
+            }
+        }
+        down
+    }
+
+    #[test]
+    fn a_failed_post_and_a_failed_let_go_leave_no_button_down() {
+        use freefall_client_core::lines::Button;
+        let (mut i, rec, desk) = input();
+        // The post sends the press, then the compositor stops answering.
+        rec.fail_sync.set(true);
+        let hold = [
+            PlannedEvent::MouseMove { x: 800.0, y: 400.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+        ];
+        assert!(i.post(&hold, Mode::Drive, None).is_err());
+        assert!(rec.log.borrow().contains(&Rec::Button(0x110, true)));
+        assert_eq!(buttons_down(&rec.log.borrow()), Vec::<u32>::new());
+        assert!(i.held().is_empty());
+
+        // A held button and key; letting go fails part way; the IPC is down.
+        rec.fail_sync.set(false);
+        let mut hold = hold.to_vec();
+        hold.push(PlannedEvent::KeyDown { key: "shift".into() });
+        i.post(&hold, Mode::Drive, None).unwrap();
+        assert_eq!(i.held(), vec!["shift".to_string(), "mouse_left".to_string()]);
+        rec.fail_sync.set(true);
+        desk.fail.set(true);
+        let reads = desk.reads.get();
+        rec.log.borrow_mut().clear();
+        assert!(i.let_go().is_err(), "the failure is reported");
+        let log = rec.log.borrow().clone();
+        assert_eq!(desk.reads.get(), reads, "letting go asks Hyprland nothing");
+        assert_eq!(log[0], Rec::Motion(800, 400), "back to where it went down");
+        assert!(log.contains(&Rec::Button(0x110, false)));
+        assert!(log.contains(&Rec::Key(42, false)), "shift up");
+        assert_eq!(log.last(), Some(&Rec::Sync));
+        assert!(i.held().is_empty());
+        // Nothing is left to send a second time.
+        rec.log.borrow_mut().clear();
+        let _ = i.release_all();
+        assert!(
+            !rec.log
+                .borrow()
+                .iter()
+                .any(|r| matches!(r, Rec::Button(..) | Rec::Key(..)))
+        );
+    }
+
+    #[test]
+    fn private_buttons_and_wheels_without_a_move_are_checked_where_the_pointer_is() {
+        use freefall_client_core::lines::Button;
+        let desk = FakeDesk::new();
+        let click = [
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let wheel = [PlannedEvent::Scroll { dx: 0, dy: 2 }];
+        desk.cursor.set((800.0, 400.0)); // on the floating target
+        assert_eq!(check_target(&click, FLOAT, &desk), Ok(()));
+        assert_eq!(check_target(&wheel, FLOAT, &desk), Ok(()));
+        desk.cursor.set((100.0, 100.0)); // on the other app
+        for batch in [&click[..], &wheel[..], &click[1..]] {
+            let err = check_target(batch, FLOAT, &desk).unwrap_err();
+            assert!(err.starts_with("off_target_app: the pointer"), "{err}");
+        }
+        // With a move first, the move is what counts.
+        let moved = [PlannedEvent::MouseMove { x: 800.0, y: 400.0 }, click[0].clone()];
+        assert_eq!(check_target(&moved, FLOAT, &desk), Ok(()));
+        // The cursor can not be read: refused.
+        desk.fail.set(true);
+        assert!(check_target(&click, FLOAT, &desk).is_err());
+        // The whole post refuses it before anything goes out.
+        let (mut i, rec, d) = input();
+        d.cursor.set((100.0, 100.0));
+        rec.log.borrow_mut().clear();
+        assert!(i.post(&click, Mode::Drive, Some(FLOAT)).is_err());
+        assert!(!rec.log.borrow().iter().any(|r| matches!(r, Rec::Button(_, true))));
+    }
+
+    #[test]
+    fn private_keys_need_the_active_target_and_no_layer_with_the_keyboard() {
+        let desk = FakeDesk::new();
+        let typing = [PlannedEvent::Unicode { text: "hi".into() }];
+        assert_eq!(check_target(&typing, FLOAT, &desk), Ok(()));
+        desk.active_pid.set(5303);
+        assert!(
+            check_target(&typing, FLOAT, &desk)
+                .unwrap_err()
+                .contains("keyboard focus")
+        );
+        desk.active_pid.set(0);
+        assert!(check_target(&typing, FLOAT, &desk).is_err(), "no active window");
+        desk.active_pid.set(5305);
+        desk.layers.borrow_mut().push(layer("walker", 3, 1));
+        let err = check_target(&typing, FLOAT, &desk).unwrap_err();
+        assert!(err.contains("\"walker\""), "{err}");
+        desk.layers.borrow_mut().pop();
+        desk.layers.borrow_mut()[1].keyboard = 2;
+        let err = check_target(&typing, FLOAT, &desk).unwrap_err();
+        assert!(err.contains("Freefall overlay (freefall-overlay)"), "{err}");
+        // An unmapped layer does not count.
+        desk.layers.borrow_mut()[1].mapped = false;
+        assert_eq!(check_target(&typing, FLOAT, &desk), Ok(()));
+        // The layer list can not be read: refused.
+        desk.fail.set(true);
+        assert!(check_target(&typing, FLOAT, &desk).is_err());
     }
 }

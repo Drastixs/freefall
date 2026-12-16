@@ -4,7 +4,8 @@
 //! One request per connection: write `j/<query>`, read the JSON answer until
 //! the compositor closes the socket. Hyprland 0.57 takes Lua for
 //! `dispatch`, but the `j/...` queries still answer JSON; this module only
-//! queries.
+//! queries. One query is Lua (`repl`, read only): the layers' keyboard
+//! interactivity, which `j/layers` does not give.
 //!
 //! All rects are in Hyprland's global layout coordinates (logical pixels,
 //! the space of `cursorpos`). The parsers are pure and tested on any OS with
@@ -52,6 +53,14 @@ pub struct Monitor {
     pub special_workspace: WorkspaceRef,
     #[serde(default)]
     pub disabled: bool,
+    /// False while the display is off (DPMS): nothing is drawn on it, so a
+    /// grab of it would wait for ever.
+    #[serde(rename = "dpmsStatus", default = "yes")]
+    pub dpms_status: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Monitor {
@@ -155,6 +164,70 @@ impl Layer {
     pub fn rect(&self) -> [f64; 4] {
         [self.x as f64, self.y as f64, self.w as f64, self.h as f64]
     }
+}
+
+/// A layer surface as the Lua API gives it, with its keyboard interactivity
+/// (0 none, 1 exclusive, 2 on demand).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerFocus {
+    pub namespace: String,
+    /// 0 background, 1 bottom, 2 top, 3 overlay.
+    pub level: u32,
+    pub keyboard: u32,
+    pub mapped: bool,
+}
+
+/// The namespace of Freefall's own overlay (the daemon's layer surface).
+pub const FREEFALL_OVERLAY: &str = "freefall-overlay";
+
+/// Lua for `repl`: one line per layer, `level TAB keyboard TAB mapped TAB
+/// namespace`, and `end` last so a cut answer is not taken for no layers.
+pub const LAYER_FOCUS_LUA: &str = "local o={} for _,l in ipairs(hl.get_layers()) do \
+o[#o+1]=string.format('%d\\t%d\\t%s\\t%s',l.layer,l.keyboard_interactivity,tostring(l.mapped),l.namespace) end \
+o[#o+1]='end' return table.concat(o,'\\n')";
+
+pub fn parse_layer_focus(text: &str) -> Result<Vec<LayerFocus>, String> {
+    let bad = || {
+        format!(
+            "hyprland layers (lua): unexpected answer {:?}",
+            text.chars().take(80).collect::<String>()
+        )
+    };
+    let mut lines: Vec<&str> = text.trim_end().split('\n').collect();
+    if lines.pop() != Some("end") {
+        return Err(bad());
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut f = line.splitn(4, '\t');
+            let (Some(level), Some(keyboard), Some(mapped), Some(namespace)) = (f.next(), f.next(), f.next(), f.next())
+            else {
+                return Err(bad());
+            };
+            Ok(LayerFocus {
+                level: level.parse().map_err(|_| bad())?,
+                keyboard: keyboard.parse().map_err(|_| bad())?,
+                mapped: match mapped {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(bad()),
+                },
+                namespace: namespace.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// `j/activewindow`: `{}` when no window has the focus.
+pub fn parse_active_window(json: &str) -> Result<Option<Client>, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("hyprland activewindow: {e}"))?;
+    if v.as_object().is_some_and(|o| o.is_empty()) {
+        return Ok(None);
+    }
+    serde_json::from_value(v)
+        .map(Some)
+        .map_err(|e| format!("hyprland activewindow: {e}"))
 }
 
 /// A keyboard as Hyprland lists it, with the XKB names of its layout.
@@ -300,6 +373,14 @@ pub fn layers_over_windows() -> Result<Vec<Layer>, String> {
     parse_layers_over_windows(&request("j/layers")?)
 }
 
+pub fn layer_focus() -> Result<Vec<LayerFocus>, String> {
+    parse_layer_focus(&request(&format!("repl {LAYER_FOCUS_LUA}"))?)
+}
+
+pub fn active_window() -> Result<Option<Client>, String> {
+    parse_active_window(&request("j/activewindow")?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +423,36 @@ mod tests {
         let names: Vec<&str> = l.iter().map(|l| l.namespace.as_str()).collect();
         assert_eq!(names, vec!["omarchy-bar", "omarchy-dock", "omarchy-notifications"]);
         assert!(parse_clients("not json").is_err());
+    }
+
+    #[test]
+    fn layer_focus_and_active_window() {
+        let l = parse_layer_focus("2\t0\ttrue\tomarchy-bar\n3\t1\ttrue\twalker\n3\t2\tfalse\tfreefall-overlay\nend\n")
+            .unwrap();
+        assert_eq!(l.len(), 3);
+        assert_eq!(
+            l[1],
+            LayerFocus {
+                namespace: "walker".into(),
+                level: 3,
+                keyboard: 1,
+                mapped: true
+            }
+        );
+        assert!(!l[2].mapped);
+        assert_eq!(parse_layer_focus("end"), Ok(vec![]));
+        assert!(parse_layer_focus("").is_err(), "a cut answer");
+        assert!(parse_layer_focus("Error: [string]:1: bad").is_err());
+        assert!(parse_layer_focus("x\t0\ttrue\tbar\nend").is_err());
+        assert_eq!(parse_active_window("{}"), Ok(None));
+        let c = parse_clients(CLIENTS).unwrap();
+        let one = serde_json::to_string(&serde_json::from_str::<Vec<serde_json::Value>>(CLIENTS).unwrap()[1]).unwrap();
+        assert_eq!(parse_active_window(&one).unwrap(), Some(c[1].clone()));
+        assert!(parse_active_window("nope").is_err());
+        let m = parse_monitors(MONITORS).unwrap();
+        assert!(m[0].dpms_status);
+        let off = MONITORS.replacen("\"dpmsStatus\": true", "\"dpmsStatus\": false", 1);
+        assert!(!parse_monitors(&off).unwrap()[0].dpms_status);
     }
 
     #[test]

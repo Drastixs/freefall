@@ -28,5 +28,11 @@ zbus = { version = "=5.13.2", default-features = false, features = ["blocking-ap
 wayland-client = "=0.31.15"
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
-# memfd for the virtual keyboard's keymap (already used by wayland-backend).
-rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }
+# Private-mode frames: the window alone through hyprland_toplevel_export_v1
+# (protocols/, from hyprland-protocols, BSD-3-Clause), code made at build time.
+wayland-scanner = "=0.31.11"
+wayland-backend = { version = "=0.3.17", default-features = false }
+bitflags = "=2.13.2"
+# memfd for the virtual keyboard's keymap and the frame buffers, poll for
+# the frame deadline (already used by wayland-backend).
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "event"] }
