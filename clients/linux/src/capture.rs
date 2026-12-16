@@ -10,7 +10,10 @@
 //! fullscreen, pinned and the special workspace, so the frame keeps only the
 //! target's window rects, and paints black every part of them that another
 //! window may cover (any other window that is not provably below) and every
-//! layer surface drawn over windows (bar, dock, notifications, launcher).
+//! layer surface drawn over windows (bar, dock, notifications, launcher,
+//! and also Freefall's own overlay, which shows answers and settings). A
+//! caller can name layer namespaces to keep instead ([`HyprCapture::show_layers`]);
+//! it must then keep other apps' content out of them during Private mode.
 //! The layout is read before and after the grab: if it changed, the grab is
 //! taken again, and after three tries the frame is all black.
 
@@ -111,9 +114,12 @@ pub fn provably_below(other: &Client, target: &Client) -> bool {
 /// What a Private-mode frame of `display` may show: `plan.keep` must be the
 /// target's own shown windows (clipped to the display), else no frame.
 /// Returns the rects (layout coordinates) to paint black inside them.
+/// Layers whose namespace is in `shown_layers` are not painted black.
+#[allow(clippy::too_many_arguments)]
 pub fn private_mask(
     clients: &[Client],
     layers: &[Layer],
+    shown_layers: &[String],
     monitors: &[Monitor],
     target: TargetBinding,
     probe: &dyn ProcessProbe,
@@ -141,7 +147,7 @@ pub fn private_mask(
                 black.push(r);
             }
         }
-        for layer in layers {
+        for layer in layers.iter().filter(|l| !shown_layers.contains(&l.namespace)) {
             if let Some(r) = intersect(layer.rect(), *k) {
                 black.push(r);
             }
@@ -289,6 +295,7 @@ pub struct HyprCapture<S: Screen> {
     probe: Box<dyn ProcessProbe>,
     target: Option<TargetBinding>,
     monitors: Vec<Monitor>,
+    shown_layers: Vec<String>,
 }
 
 impl<S: Screen> HyprCapture<S> {
@@ -302,7 +309,16 @@ impl<S: Screen> HyprCapture<S> {
             probe,
             target,
             monitors,
+            shown_layers: Vec::new(),
         })
+    }
+
+    /// Layer namespaces (exact) that Private frames show instead of painting
+    /// black, e.g. `freefall-overlay`. Whoever draws them must keep other
+    /// apps' content (and its own answers) off them while Private mode runs.
+    pub fn show_layers(mut self, namespaces: Vec<String>) -> Self {
+        self.shown_layers = namespaces;
+        self
     }
 
     fn private(&self, monitor: &Monitor, plan: &CapturePlan, target: TargetBinding) -> Result<Frame, String> {
@@ -318,6 +334,7 @@ impl<S: Screen> HyprCapture<S> {
             let Ok(black) = private_mask(
                 &clients,
                 &layers,
+                &self.shown_layers,
                 &monitors,
                 target,
                 self.probe.as_ref(),
@@ -438,7 +455,7 @@ mod tests {
         // The tiled window: the floating one is over it, and so are the bar,
         // dock and notification layers where they cross it.
         let keep = [[12.0, 38.0, 1896.0, 1030.0]];
-        let black = private_mask(&c, &l, &m, TILED, &probe(), &keep, SCREEN).unwrap();
+        let black = private_mask(&c, &l, &[], &m, TILED, &probe(), &keep, SCREEN).unwrap();
         assert!(
             black.contains(&[692.0, 260.0, 656.0, 448.0]),
             "floating window above, with its titlebar"
@@ -448,29 +465,58 @@ mod tests {
         assert!(!black.iter().any(|r| r[1] < 38.0), "the bar does not cross it");
         // The floating window: the tiled one is under it for sure.
         let keep = [[700.0, 300.0, 640.0, 400.0]];
-        let black = private_mask(&c, &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
+        let black = private_mask(&c, &[], &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
         assert!(black.is_empty(), "{black:?}");
+        // A full-screen overlay blacks out all; only named layers are kept.
+        let overlay = |namespace: &str| Layer {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+            namespace: namespace.into(),
+            pid: 1,
+        };
+        let layers = [overlay("freefall-overlay")];
+        let black = private_mask(&c, &layers, &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
+        assert_eq!(black, keep.to_vec());
+        let shown = ["freefall-overlay".to_string()];
+        let black = private_mask(&c, &layers, &shown, &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
+        assert!(black.is_empty(), "{black:?}");
+        let black = private_mask(&c, &[overlay("walker")], &shown, &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
+        assert_eq!(black, keep.to_vec());
         // Two floating windows: no z-order, so the overlap goes black.
         let mut both = c.clone();
         both[0].floating = true;
-        let black = private_mask(&both, &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
+        let black = private_mask(&both, &[], &[], &m, FLOAT, &probe(), &keep, SCREEN).unwrap();
         assert_eq!(
             black,
             vec![[700.0, 300.0, 640.0, 400.0]],
             "the other one's rect and titlebar, inside this one"
         );
         // A rect that is not the target's, a gone target, no keep: no frame.
-        assert!(private_mask(&c, &l, &m, FLOAT, &probe(), &[[12.0, 38.0, 1896.0, 1030.0]], SCREEN).is_err());
+        assert!(
+            private_mask(
+                &c,
+                &l,
+                &[],
+                &m,
+                FLOAT,
+                &probe(),
+                &[[12.0, 38.0, 1896.0, 1030.0]],
+                SCREEN
+            )
+            .is_err()
+        );
         let gone = TargetBinding {
             pid: 5305,
             start_time: 1,
         };
-        assert!(private_mask(&c, &l, &m, gone, &probe(), &keep, SCREEN).is_err());
-        assert!(private_mask(&c, &l, &m, FLOAT, &probe(), &[], SCREEN).is_err());
+        assert!(private_mask(&c, &l, &[], &m, gone, &probe(), &keep, SCREEN).is_err());
+        assert!(private_mask(&c, &l, &[], &m, FLOAT, &probe(), &[], SCREEN).is_err());
         // The target on another workspace is not shown.
         let mut away = c.clone();
         away[1].workspace.id = 4;
-        assert!(private_mask(&away, &l, &m, FLOAT, &probe(), &keep, SCREEN).is_err());
+        assert!(private_mask(&away, &l, &[], &m, FLOAT, &probe(), &keep, SCREEN).is_err());
     }
 
     #[test]

@@ -30,6 +30,10 @@ pub const PERIOD: Duration = Duration::from_millis(50);
 pub const TOLERANCE: f64 = 2.0;
 /// Reads that fail in a row before the watcher reports a stop (about 1 s).
 pub const MAX_FAILURES: u32 = 20;
+/// The agent's moves the watcher still counts as its own: a read can come
+/// after the next move is recorded but before the compositor applied it.
+pub const RECENT_MOVES: Duration = Duration::from_secs(1);
+const KEEP_MOVES: usize = 32;
 
 /// An Esc from the Hyprland bind this soon after the agent pressed Escape
 /// is the agent's own key, not the user's.
@@ -39,18 +43,34 @@ pub const OWN_ESCAPE: Duration = Duration::from_millis(400);
 /// and when it last pressed Escape (the Hyprland bind sees that key too).
 #[derive(Debug, Clone, Default)]
 pub struct AgentPointer {
-    pointer: Arc<Mutex<Option<(f64, f64, Instant)>>>,
+    /// Recent moves, oldest first.
+    pointer: Arc<Mutex<std::collections::VecDeque<(f64, f64, Instant)>>>,
     escape: Arc<Mutex<Option<Instant>>>,
 }
 
 impl AgentPointer {
     pub fn record(&self, x: f64, y: f64) {
         if let Ok(mut p) = self.pointer.lock() {
-            *p = Some((x, y, Instant::now()));
+            p.push_back((x, y, Instant::now()));
+            while p.len() > KEEP_MOVES {
+                p.pop_front();
+            }
         }
     }
+    /// The last place the agent moved the pointer to, and when.
     pub fn last(&self) -> Option<(f64, f64, Instant)> {
-        self.pointer.lock().ok().and_then(|p| *p)
+        self.pointer.lock().ok().and_then(|p| p.back().copied())
+    }
+    /// The places the watcher counts as the agent's: the last one, and every
+    /// one from the last [`RECENT_MOVES`].
+    pub fn recent(&self) -> Vec<(f64, f64)> {
+        let Ok(p) = self.pointer.lock() else { return Vec::new() };
+        let n = p.len();
+        p.iter()
+            .enumerate()
+            .filter(|(i, m)| *i + 1 == n || m.2.elapsed() <= RECENT_MOVES)
+            .map(|(_, m)| (m.0, m.1))
+            .collect()
     }
     pub fn record_escape(&self) {
         if let Ok(mut e) = self.escape.lock() {
@@ -68,9 +88,12 @@ impl AgentPointer {
 }
 
 /// Did the user move the pointer between two reads?
-pub fn user_moved(prev: CursorPos, now: CursorPos, agent: Option<(f64, f64)>) -> bool {
+/// `agent` are the places the agent moved the pointer to lately.
+pub fn user_moved(prev: CursorPos, now: CursorPos, agent: &[(f64, f64)]) -> bool {
     let moved = (now.x - prev.x).abs() > 0.5 || (now.y - prev.y).abs() > 0.5;
-    let agents = agent.is_some_and(|(x, y)| (now.x - x).abs() <= TOLERANCE && (now.y - y).abs() <= TOLERANCE);
+    let agents = agent
+        .iter()
+        .any(|(x, y)| (now.x - x).abs() <= TOLERANCE && (now.y - y).abs() <= TOLERANCE);
     moved && !agents
 }
 
@@ -114,9 +137,8 @@ impl Takeover {
                     match read() {
                         Ok(now) => {
                             failures = 0;
-                            let agent = t_agent.last().map(|(x, y, _)| (x, y));
                             if let Some(p) = prev
-                                && user_moved(p, now, agent)
+                                && user_moved(p, now, &t_agent.recent())
                             {
                                 let e = UserEvent {
                                     kind: UserEventKind::MouseMove,
@@ -193,16 +215,23 @@ mod tests {
 
     #[test]
     fn only_motion_the_agent_did_not_make_is_the_users() {
-        assert!(!user_moved(at(10.0, 10.0), at(10.0, 10.0), None), "still");
-        assert!(user_moved(at(10.0, 10.0), at(40.0, 10.0), None));
+        assert!(!user_moved(at(10.0, 10.0), at(10.0, 10.0), &[]), "still");
+        assert!(user_moved(at(10.0, 10.0), at(40.0, 10.0), &[]));
+        let agent_at = [(500.5, 300.5)];
         assert!(
-            !user_moved(at(10.0, 10.0), at(500.0, 300.0), Some((500.5, 300.5))),
+            !user_moved(at(10.0, 10.0), at(500.0, 300.0), &agent_at),
             "the agent's move"
         );
         assert!(
-            user_moved(at(500.0, 300.0), at(520.0, 300.0), Some((500.5, 300.5))),
+            user_moved(at(500.0, 300.0), at(520.0, 300.0), &agent_at),
             "the user moved on from it"
         );
+        // Read after the next move was recorded but before it was applied.
+        let agent = AgentPointer::default();
+        agent.record(100.5, 100.5);
+        agent.record(130.5, 100.5);
+        assert!(!user_moved(at(70.0, 100.0), at(100.0, 100.0), &agent.recent()));
+        assert_eq!(agent.last().map(|m| (m.0, m.1)), Some((130.5, 100.5)));
     }
 
     #[test]

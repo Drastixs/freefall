@@ -4,6 +4,7 @@
 //! ```text
 //! hypr_probe info
 //! hypr_probe grab OUT.jpg [NAME|pid:N]          full screen, or Private mode
+//!     (FF_SHOW_LAYERS=a,b: layer namespaces Private frames show)
 //! hypr_probe ax NAME|pid:N                      the target's element table
 //! hypr_probe input STEP...                      drive mode, full screen
 //!     move X Y | click X Y | rclick X Y | scroll X Y DY | type TEXT
@@ -18,7 +19,7 @@ use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CaptureScope, element_table, plan_capture};
 use freefall_client_core::protocol::Mode;
-use freefall_linux::{hypr, hyprland_backends};
+use freefall_linux::{Options, hypr, hyprland_backends, hyprland_backends_with};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,7 +65,15 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("grab") => {
             let out = args.get(1).ok_or("grab OUT.jpg [NAME]")?;
             let private = args.get(2).map(String::as_str);
-            let mut real = hyprland_backends(Mode::DryRun, private)?;
+            let options = Options {
+                shown_layers: std::env::var("FF_SHOW_LAYERS")
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect(),
+            };
+            let mut real = hyprland_backends_with(Mode::DryRun, private, &options)?;
             let cap = &mut real.backends.capture;
             cap.refresh();
             println!("displays {:?}", cap.displays());
@@ -98,12 +107,59 @@ fn run(args: &[String]) -> Result<(), String> {
             let bounds = real.backends.capture.display_bounds(1).ok_or("no display")?;
             let frame = [bounds[2] as u32, bounds[3] as u32];
             let tree = real.backends.ax.tree(target, bounds, frame)?;
+            if std::env::var("FF_TREE").is_ok() {
+                fn show(n: &freefall_client_core::privacy::AxNode, d: usize) {
+                    println!(
+                        "{}{} {:?} secure {} enabled {} rect {:?}",
+                        "  ".repeat(d),
+                        n.role,
+                        n.title,
+                        n.secure,
+                        n.enabled,
+                        n.rect
+                    );
+                    for c in &n.children {
+                        show(c, d + 1);
+                    }
+                }
+                tree.iter().for_each(|n| show(n, 0));
+            }
             let (table, _) = element_table(&tree, target, frame);
             for e in table {
                 println!(
                     "#{:?} {} {:?} label {:?} value {:?} at [{}, {}, {}, {}]",
                     e.n, e.role, e.title, e.label, e.value, e.x, e.y, e.w, e.h
                 );
+            }
+            Ok(())
+        }
+        Some("atspi-raw") => {
+            use freefall_linux::atspi::{ObjRef, Source};
+            let pid: u32 = args.get(1).ok_or("atspi-raw PID")?.parse().map_err(|_| "pid")?;
+            let mut src = freefall_linux::atspi_dbus::DbusSource::connect()?;
+            fn walk(src: &mut freefall_linux::atspi_dbus::DbusSource, o: &ObjRef, d: usize) {
+                if d > 8 {
+                    return;
+                }
+                match src.info(o) {
+                    Ok(i) => println!(
+                        "{}role {} {:?} name {:?} extents {:?}",
+                        "  ".repeat(d),
+                        i.role,
+                        i.role_name,
+                        i.name,
+                        i.extents
+                    ),
+                    Err(e) => println!("{}error {e}", "  ".repeat(d)),
+                }
+                for c in src.children(o).unwrap_or_default() {
+                    walk(src, &c, d + 1);
+                }
+            }
+            for app in src.apps()? {
+                if src.pid(&app.bus) == Some(pid) {
+                    walk(&mut src, &app, 0);
+                }
             }
             Ok(())
         }

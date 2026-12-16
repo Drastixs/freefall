@@ -137,13 +137,29 @@ pub fn main() -> i32 {
 /// Drive mode connects the virtual pointer and keyboard; the other modes
 /// post nothing (background acts on AT-SPI elements only).
 pub fn hyprland_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    hyprland_backends_with(mode, private, &Options::default())
+}
+
+/// Settings for [`hyprland_backends_with`].
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Layer namespaces (exact) that Private frames show, e.g.
+    /// `freefall-overlay`. By default every layer over windows is painted
+    /// black where it touches the target, so a full-screen overlay makes the
+    /// frame all black. Name a layer only when it shows nothing from other
+    /// apps (and no answer text) while Private mode runs.
+    pub shown_layers: Vec<String>,
+}
+
+/// [`hyprland_backends`] with [`Options`].
+pub fn hyprland_backends_with(mode: Mode, private: Option<&str>, options: &Options) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, options)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
+        let _ = (mode, private, options);
         Err("the Hyprland backends run on Linux only; use --fake here".into())
     }
 }
@@ -211,7 +227,7 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    pub fn build(mode: Mode, private: Option<&str>, options: &Options) -> Result<Real, String> {
         hypr::socket_path(&|k| std::env::var(k).ok())?;
         let probe = ProcProbe;
         // AT-SPI only in Private mode: full screen reads no app's tree, so it
@@ -231,7 +247,8 @@ mod linux {
             }
             _ => None,
         };
-        let capture = HyprCapture::new(Hyprland, Box::new(ProcProbe), target)?;
+        let capture =
+            HyprCapture::new(Hyprland, Box::new(ProcProbe), target)?.show_layers(options.shown_layers.clone());
         let (monitor, tx) = ChannelMonitor::new();
         let agent = AgentPointer::default();
         let input: Box<dyn Input> = if mode == Mode::Drive {

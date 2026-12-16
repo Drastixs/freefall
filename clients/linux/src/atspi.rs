@@ -27,20 +27,21 @@ pub fn role(name: &str) -> (&'static str, bool) {
     match name {
         "password text" => ("field", true),
         "push button" | "toggle button" | "button" => ("button", false),
-        "text" | "entry" | "editbar" => ("field", false),
+        // GTK 4 answers GetRoleName with its own role names ("text-box").
+        "text" | "entry" | "editbar" | "text box" | "text-box" | "search-box" => ("field", false),
         "terminal" => ("terminal", false), // not a text field for the focus floor: Return runs a command
         "link" => ("link", false),
         "page tab" => ("tab", false),
         "menu item" | "check menu item" | "radio menu item" => ("menuitem", false),
         "table cell" => ("cell", false),
-        "list item" | "table row" | "tree item" => ("row", false),
-        "check box" => ("checkbox", false),
-        "radio button" => ("radio", false),
-        "combo box" => ("combobox", false),
-        "slider" | "spin button" => ("slider", false),
+        "list item" | "table row" | "tree item" | "list-item" | "row" => ("row", false),
+        "check box" | "check-box" | "switch" => ("checkbox", false),
+        "radio button" | "radio" => ("radio", false),
+        "combo box" | "combo-box" => ("combobox", false),
+        "slider" | "spin button" | "spin-button" => ("slider", false),
         "label" | "static" | "paragraph" | "heading" | "caption" => ("text", false),
-        "image" | "icon" => ("image", false),
-        "frame" | "window" | "dialog" => ("window", false),
+        "image" | "icon" | "img" => ("image", false),
+        "frame" | "window" | "dialog" | "alert-dialog" => ("window", false),
         _ => ("group", false),
     }
 }
@@ -48,6 +49,44 @@ pub fn role(name: &str) -> (&'static str, bool) {
 /// ATSPI_ROLE_PASSWORD_TEXT in AtspiRole (the numeric role, checked as well
 /// as the name so a translated role name can not hide a password field).
 pub const ROLE_PASSWORD_TEXT: u32 = 40;
+
+/// The AT-SPI role name of a numeric AtspiRole, for the roles the client
+/// lists. Toolkits answer GetRoleName differently (GTK 4 gives its own
+/// names, some translate it); the number is the same everywhere.
+pub fn role_name_of(role: u32) -> Option<&'static str> {
+    Some(match role {
+        7 => "check box",
+        8 => "check menu item",
+        11 => "combo box",
+        16 => "dialog",
+        23 => "frame",
+        26 => "icon",
+        27 => "image",
+        29 => "label",
+        32 => "list item",
+        35 => "menu item",
+        37 => "page tab",
+        40 => "password text",
+        43 => "push button",
+        44 => "radio button",
+        45 => "radio menu item",
+        51 => "slider",
+        52 => "spin button",
+        56 => "table cell",
+        60 => "terminal",
+        61 => "text",
+        62 => "toggle button",
+        69 => "window",
+        73 => "paragraph",
+        79 => "entry",
+        81 => "caption",
+        83 => "heading",
+        88 => "link",
+        90 => "table row",
+        91 => "tree item",
+        _ => return None,
+    })
+}
 
 /// AtspiStateType bits used here.
 pub mod state {
@@ -289,7 +328,7 @@ impl Walk<'_> {
         let role_name = if secure {
             "password text".to_string()
         } else {
-            info.role_name.clone()
+            role_name_of(info.role).map_or_else(|| info.role_name.clone(), str::to_string)
         };
         let (norm, _) = role(&role_name);
         // Password text: no Text call, no children, never listed.
@@ -773,6 +812,37 @@ pub mod tests {
                 "only the application: {places:?}"
             );
         }
+    }
+
+    #[test]
+    fn gtk4_role_names_and_numbers() {
+        assert_eq!(role("text-box"), ("field", false));
+        assert_eq!(role("text box"), ("field", false));
+        assert_eq!(role("window"), ("window", false));
+        assert_eq!(role_name_of(61), Some("text"));
+        assert_eq!(role_name_of(40), Some("password text"));
+        assert_eq!(role_name_of(39), None, "a panel keeps its name");
+        // A GTK 4 entry: name "text-box" on the bus, role 61.
+        let mut bus = FakeBus::fixture();
+        bus.nodes.get_mut(&obj(":1.5", "/name")).unwrap().0.role_name = "text-box".into();
+        bus.nodes.get_mut(&obj(":1.5", "/go")).unwrap().0.role_name = "Druckknopf".into();
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let (_, listed) = read_tree(
+            &mut bus,
+            target,
+            &probe,
+            &places(),
+            [100.0, 100.0, 400.0, 300.0],
+            [400, 300],
+        )
+        .unwrap();
+        let roles: Vec<(&str, Option<&str>)> = listed.iter().map(|l| (l.role.as_str(), l.title.as_deref())).collect();
+        assert!(roles.contains(&("field", Some("Name"))), "{roles:?}");
+        assert!(
+            roles.contains(&("button", Some("Go"))),
+            "a translated name: the number decides"
+        );
     }
 
     #[test]
