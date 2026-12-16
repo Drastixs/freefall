@@ -1416,7 +1416,13 @@ pub fn ink_event(m: &Mapping, data: &Value, now: f64) -> Option<Value> {
     let mut v = json!({
         "t": "draw",
         "id": format!("ink{}", (now * 1000.0) as u64),
-        "shape": data["shape"].as_str().unwrap_or("box"),
+        // Ink has a rect and no points, so only the rect shapes of the UI
+        // can draw it: the brain's "rect" (the inspect flash) and any other
+        // name become a box.
+        "shape": data["shape"]
+            .as_str()
+            .filter(|s| matches!(*s, "box" | "highlight" | "ellipse" | "circle"))
+            .unwrap_or("box"),
         "ttl_ms": data["ttl_ms"].as_u64().unwrap_or(INK_TTL_MS),
     });
     let o = v.as_object_mut()?;
@@ -1546,5 +1552,11 @@ mod tests {
         assert_eq!((v["w"].clone(), v["h"].clone()), (json!(20.0), json!(20.0)));
         assert_eq!(v["ttl_ms"], INK_TTL_MS);
         assert_eq!(v["shape"], "circle");
+        // The inspect flash ("Looked closer") is a "rect": the UI draws a box.
+        let flash = json!({"shape": "rect", "params": {"x": 10, "y": 10, "w": 50, "h": 20}, "ttl_ms": 1200});
+        let v = ink_event(&m, &flash, 1.0).unwrap();
+        assert_eq!(v["shape"], "box");
+        assert_eq!((v["w"].clone(), v["h"].clone()), (json!(100.0), json!(40.0)));
+        assert_eq!(v["ttl_ms"], 1200);
     }
 }
